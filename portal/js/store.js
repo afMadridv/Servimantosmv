@@ -225,6 +225,29 @@
 
     esAdmin() { return currentProfile?.rol === "admin"; },
 
+    /* La cuenta dueña: la única que gestiona usuarios (contraseñas).
+       El servidor (Edge Function «usuarios») lo vuelve a comprobar. */
+    esDueno() {
+      return this.esAdmin() &&
+        String(currentProfile?.email || "").toLowerCase() === String(APP_CONFIG.ADMIN_EMAIL || "").toLowerCase();
+    },
+
+    /* ---------- usuarios (solo la cuenta dueña) ---------- */
+    async _usuarios(body) {
+      if (this.isDemo) throw new Error("En modo demo no hay usuarios que gestionar.");
+      const { data, error } = await sb.functions.invoke(APP_CONFIG.USUARIOS_FUNCTION || "usuarios", { body });
+      if (error) {
+        // el mensaje real viene en el cuerpo de la respuesta
+        let msg = "";
+        try { msg = (await error.context.json()).error; } catch (_) { /* sin cuerpo */ }
+        throw new Error(msg || "No se pudo completar la acción.");
+      }
+      if (data?.error) throw new Error(data.error);
+      return data;
+    },
+    async listUsuarios() { return (await this._usuarios({ accion: "listar" })).usuarios || []; },
+    async cambiarClave(user_id, password) { await this._usuarios({ accion: "clave", user_id, password }); },
+
     /* ---------- auditoría y avisos ---------- */
     /* Deja constancia de lo que pasa en el portal. El servidor pone
        quién lo hizo (actor_id/actor_nombre) con un trigger: el
@@ -338,7 +361,7 @@
           .slice()
           .sort((a, b) => new Date(b.updated_at) - new Date(a.updated_at))
           .map((r) => ({
-            id: r.id, numero: r.numero, created_at: r.created_at, updated_at: r.updated_at,
+            id: r.id, numero: r.numero, user_id: r.user_id, created_at: r.created_at, updated_at: r.updated_at,
             proyecto: r.data?.proyecto || "", visita: r.data?.visita || "", fecha: r.data?.fecha || "",
           }));
       }
@@ -347,12 +370,18 @@
       for (let from = 0; ; from += PAGE) {
         const { data, error } = await sb
           .from("reportes")
-          .select("id, numero, created_at, updated_at, proyecto:data->>proyecto, visita:data->>visita, fecha:data->>fecha")
+          .select("id, numero, user_id, created_at, updated_at, proyecto:data->>proyecto, visita:data->>visita, fecha:data->>fecha")
           .order("updated_at", { ascending: false })
           .range(from, from + PAGE - 1);
         if (error) throw error;
         rows.push(...data);
         if (data.length < PAGE) break;
+      }
+      // el admin ve los de todos: a cada uno le pone el nombre de quien lo hizo
+      if (this.esAdmin()) {
+        const { data: perfiles } = await sb.from("perfiles").select("id, nombre");
+        const nombre = new Map((perfiles || []).map((p) => [p.id, p.nombre]));
+        rows.forEach((r) => { r.autor = r.user_id === currentProfile.id ? "" : (nombre.get(r.user_id) || "Otro usuario"); });
       }
       return rows;
     },

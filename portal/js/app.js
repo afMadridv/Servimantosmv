@@ -72,6 +72,8 @@
     $("#view-login").classList.add("hidden");
     $("#app").classList.remove("hidden");
     $("#app").classList.toggle("es-admin", profile.rol === "admin");
+    $("#app").classList.toggle("es-dueno", Store.esDueno());
+    if (profile.rol === "admin") $("#historial-sub").textContent = "Todos los reportes guardados o descargados por cualquier usuario.";
     $("#user-name").textContent = profile.name;
     $("#user-email").textContent = profile.email;
     $("#user-avatar").textContent = (profile.name || "?").trim().charAt(0).toUpperCase();
@@ -144,13 +146,14 @@
   /* ============================================================
      NAVEGACIÓN
      ============================================================ */
-  const VISTAS = ["formatos", "generar", "historial", "pagina"];
+  const VISTAS = ["formatos", "generar", "historial", "pagina", "usuarios"];
   /* vista → hash de la URL (el formulario se comparte como #reporte) */
-  const HASH_DE = { formatos: "formatos", generar: "reporte", historial: "historial", pagina: "pagina" };
+  const HASH_DE = { formatos: "formatos", generar: "reporte", historial: "historial", pagina: "pagina", usuarios: "usuarios" };
 
   function switchView(view) {
     // «Administrar página» es solo de administradores (el servidor también lo exige)
     if (view === "pagina" && !Store.esAdmin()) view = "formatos";
+    if (view === "usuarios" && !Store.esDueno()) view = "formatos";
     const nav = view === "generar" ? "formatos" : view;   // el formulario cuelga de «Formatos»
     $$(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === nav));
     VISTAS.forEach((v) => $(`#view-${v}`).classList.toggle("hidden", v !== view));
@@ -158,6 +161,7 @@
     if (location.hash.slice(1) !== HASH_DE[view]) history.replaceState(null, "", `#${HASH_DE[view]}`);
     if (view === "historial") renderHistorial();
     if (view === "pagina") renderProyectos();
+    if (view === "usuarios") renderUsuarios();
   }
 
   /* #reporte abre un formulario en blanco; lo demás, la vista que diga */
@@ -499,6 +503,7 @@
   });
 
   $("#generate-btn").addEventListener("click", () => guardar(true));
+  $("#save-btn").addEventListener("click", () => guardar(false));
 
   /* guarda el reporte; download=false para "guardar y salir" */
   async function guardar(download = true) {
@@ -510,8 +515,8 @@
       return false;
     }
 
-    const btn = $("#generate-btn");
-    btn.disabled = true;
+    const btns = [$("#generate-btn"), $("#save-btn")];
+    btns.forEach((b) => { b.disabled = true; });
     $("#save-status").textContent = "Guardando…";
     try {
       const conFotos = await Store.uploadPending(data);
@@ -551,7 +556,7 @@
       toast(e.message || "Error al generar el PDF.", "error");
       return false;
     } finally {
-      btn.disabled = false;
+      btns.forEach((b) => { b.disabled = false; });
     }
   }
 
@@ -575,7 +580,7 @@
     const q = $("#search-historial").value.trim().toLowerCase();
     const list = $("#historial-list");
     const rows = historialCache.filter((r) => !q ||
-      [r.numero, r.proyecto, r.visita].some((s) => String(s || "").toLowerCase().includes(q)));
+      [r.numero, r.proyecto, r.visita, r.autor].some((s) => String(s || "").toLowerCase().includes(q)));
 
     if (!rows.length) {
       list.innerHTML = `<div class="empty-state"><div class="es-icon">${window.ICONS.folder}</div>
@@ -591,7 +596,7 @@
         <div class="hist-icon">${window.ICONS.report}</div>
         <div class="hist-info">
           <strong>${escapeHtml(r.proyecto || "Sin proyecto")}</strong>
-          <small>${r.visita ? `${escapeHtml(r.visita)} · ` : ""}${escapeHtml(fechaLarga(r.fecha))} · editado ${editado}</small>
+          <small>${r.autor ? `<span class="hist-autor">${escapeHtml(r.autor)}</span> · ` : ""}${r.visita ? `${escapeHtml(r.visita)} · ` : ""}${escapeHtml(fechaLarga(r.fecha))} · editado ${editado}</small>
         </div>
         <span class="hist-num">${escapeHtml(r.numero)}</span>
         <div class="hist-actions">
@@ -634,6 +639,76 @@
   }
 
   $("#search-historial").addEventListener("input", drawHistorial);
+
+  /* ============================================================
+     USUARIOS — solo la cuenta dueña (ADMIN_EMAIL). Cambiar una
+     contraseña pasa por la Edge Function «usuarios»: la llave de
+     servicio nunca llega al navegador.
+     ============================================================ */
+  async function renderUsuarios() {
+    const list = $("#usuarios-list");
+    list.innerHTML = '<div class="empty-state">Cargando…</div>';
+    let usuarios;
+    try { usuarios = await Store.listUsuarios(); }
+    catch (e) {
+      list.innerHTML = `<div class="empty-state">No se pudieron cargar los usuarios.<br><small>${escapeHtml(e.message || "")}</small></div>`;
+      return;
+    }
+    const yo = Store.getProfile().id;
+    list.innerHTML = usuarios.map((u) => {
+      const ultimo = u.ultimo_ingreso
+        ? new Date(u.ultimo_ingreso).toLocaleString("es-CO", { dateStyle: "medium", timeStyle: "short" })
+        : "nunca";
+      return `
+      <div class="hist-card" data-id="${escapeHtml(u.id)}">
+        <div class="hist-icon">${escapeHtml((u.nombre || u.email || "?").trim().charAt(0).toUpperCase())}</div>
+        <div class="hist-info">
+          <strong>${escapeHtml(u.nombre || u.email)}</strong>
+          <small>${escapeHtml(u.email)} · último ingreso ${escapeHtml(ultimo)}</small>
+        </div>
+        <span class="hist-num">${u.rol === "admin" ? "Admin" : "Trabajador"}</span>
+        <div class="hist-actions">
+          ${u.id === yo ? "" : '<button class="btn btn-primary btn-sm" data-act="clave">Cambiar contraseña</button>'}
+        </div>
+      </div>`;
+    }).join("") || '<div class="empty-state">No hay usuarios.</div>';
+    list.querySelectorAll('[data-act="clave"]').forEach((b) => b.addEventListener("click", () => {
+      const u = usuarios.find((x) => x.id === b.closest(".hist-card").dataset.id);
+      if (u) abrirClave(u);
+    }));
+  }
+
+  function abrirClave(u) {
+    const modal = $("#clave-modal");
+    const err = $("#clave-error");
+    $("#clave-para").textContent = `Cuenta: ${u.email}`;
+    $("#clave-nueva").value = $("#clave-repite").value = "";
+    err.classList.add("hidden");
+    modal.classList.remove("hidden");
+    $("#clave-nueva").focus();
+    const cerrar = () => {
+      modal.classList.add("hidden");
+      $("#clave-nueva").value = $("#clave-repite").value = "";
+      $("#clave-ok").onclick = modal.querySelector("[data-close-modal]").onclick = null;
+    };
+    modal.querySelector("[data-close-modal]").onclick = cerrar;
+    $("#clave-ok").onclick = async () => {
+      const nueva = $("#clave-nueva").value;
+      const fallo = nueva.length < 8 ? "La contraseña debe tener al menos 8 caracteres."
+        : nueva !== $("#clave-repite").value ? "Las dos contraseñas no coinciden." : "";
+      if (fallo) { err.textContent = fallo; err.classList.remove("hidden"); return; }
+      const btn = $("#clave-ok");
+      btn.disabled = true;
+      try {
+        await Store.cambiarClave(u.id, nueva);
+        cerrar();
+        toast(`Contraseña de ${u.email} cambiada.`);
+      } catch (e) {
+        err.textContent = e.message || "No se pudo cambiar la contraseña.";
+        err.classList.remove("hidden");
+      } finally { btn.disabled = false; }
+    };
+  }
 
   /* ============================================================
      ADMINISTRAR PÁGINA — los proyectos que se ven en el sitio

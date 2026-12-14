@@ -104,7 +104,7 @@ create index if not exists reportes_user_idx  on public.reportes (user_id, updat
 
 alter table public.reportes enable row level security;
 
--- Cada quien ve y edita solo lo suyo. Con un único usuario esto
+-- Cada quien ve y edita solo lo suyo (el admin, todo: ver sección 8). Con un único usuario esto
 -- equivale a "todo", pero deja el portal listo por si algún día
 -- entra alguien más sin que se mezclen los reportes.
 drop policy if exists "rep_select" on public.reportes;
@@ -494,3 +494,41 @@ create trigger push_updated_at
 -- 4. Authentication → Providers → Email: apaga "Enable Sign Ups"
 --    para que nadie pueda registrarse solo.
 -- ============================================================
+
+
+-- ============================================================
+-- 9) ADMINISTRADOR: ve y gestiona todos los reportes
+--    admin@servimantos.com queda como admin. Los admin leen,
+--    editan y borran cualquier reporte (y sus fotos), para ver en
+--    el Historial lo que guardó o descargó cada trabajador.
+--    Las contraseñas de los demás las cambia la Edge Function
+--    «usuarios» (solo esa cuenta), nunca el navegador.
+-- ============================================================
+update public.perfiles set rol = 'admin'
+ where id in (select id from auth.users where lower(email) = 'admin@servimantos.com');
+
+drop policy if exists "rep_select" on public.reportes;
+create policy "rep_select" on public.reportes
+  for select to authenticated using (user_id = auth.uid() or public.es_admin());
+
+drop policy if exists "rep_update" on public.reportes;
+create policy "rep_update" on public.reportes
+  for update to authenticated using (user_id = auth.uid() or public.es_admin());
+
+drop policy if exists "rep_delete" on public.reportes;
+create policy "rep_delete" on public.reportes
+  for delete to authenticated using (user_id = auth.uid() or public.es_admin());
+
+drop policy if exists "obra_img_select" on storage.objects;
+create policy "obra_img_select" on storage.objects
+  for select to authenticated using (
+    bucket_id = 'reportes-obra'
+    and ((storage.foldername(name))[1] = auth.uid()::text or public.es_admin())
+  );
+
+drop policy if exists "obra_img_delete" on storage.objects;
+create policy "obra_img_delete" on storage.objects
+  for delete to authenticated using (
+    bucket_id = 'reportes-obra'
+    and ((storage.foldername(name))[1] = auth.uid()::text or public.es_admin())
+  );

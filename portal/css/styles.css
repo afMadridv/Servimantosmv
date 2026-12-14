@@ -535,6 +535,8 @@ body { overflow-x: hidden; overflow-x: clip; }   /* clip no rompe el sticky de l
 
 /* solo administradores */
 .app:not(.es-admin) .solo-admin { display: none; }
+.app:not(.es-dueno) .solo-dueno { display: none; }
+.hist-autor { color: var(--orange); font-weight: 600; }
 
 /* ---------- Formatos: una caja por formato ---------- */
 .fmt-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(17.5rem, 1fr)); gap: 1.125rem; }

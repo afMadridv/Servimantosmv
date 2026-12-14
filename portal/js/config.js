@@ -26,6 +26,11 @@ window.APP_CONFIG = {
   VAPID_PUBLIC_KEY: "BG10PELVY8rxBI-93fYHbUyGMyoqmdMNHMBTpBx0C-b-isUFfmhiCdB3M3z8pBlK5lnvql80-sFBE2XJM2Ns0Z0",
   PUSH_FUNCTION: "notificar",
 
+  /* Cuenta dueña: ve todos los reportes y cambia las contraseñas de
+     los demás (Edge Function «usuarios», que lo vuelve a comprobar). */
+  ADMIN_EMAIL: "admin@servimantos.com",
+  USUARIOS_FUNCTION: "usuarios",
+
   COMPANY: {
     name: "SERVIMANTOS MV",
     phone: "+57 300 437 2848",
