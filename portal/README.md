@@ -84,6 +84,41 @@ Mientras no haya ningún proyecto cargado, la web muestra las cinco cajas de
 ejemplo que vienen escritas en `index.html`. En cuanto se guarda el primero,
 esas desaparecen y solo se ven los de verdad.
 
+## Contabilidad
+
+Solo para administradores (el servidor también lo exige con RLS). Compras y
+gastos de la empresa (SAS responsable de IVA, no agente de retención),
+organizados por **año → mes de la fecha de emisión**.
+
+- **Entradas**: el ZIP o XML de la factura electrónica de la DIAN se lee
+  **exacto en el navegador**, sin IA. Los PDF y las fotos los lee **Claude
+  Haiku 5.5** en la Edge Function `leer-factura` (la llave de la IA solo vive
+  en los secretos de Supabase). Las fotos pasan antes por un **escáner**:
+  4 esquinas ajustables, enderezado y realce. Sin llave de IA, el PDF o la
+  foto quedan guardados para llenarlos a mano.
+- **Asiento** de cada factura: débito al gasto o costo (los materiales van
+  directo al costo, sin inventario), débito al IVA descontable (2408) y crédito
+  por el total a bancos (por defecto), caja o proveedores. El INC y los
+  impuestos que no se descuentan van al gasto. Debe = Haber o no se puede
+  marcar como revisada.
+- Cada factura queda **«Por revisar»** hasta que una persona la revisa; las
+  pendientes se resaltan. Los duplicados (mismo CUFE, o mismo NIT + número) no
+  entran. Las compras a quien no factura se marcan **«Requiere documento
+  soporte»**: se emite en Siigo con los datos que deja el portal.
+- **Excel anual** (solo al hacer clic en «Descargar»): Resumen, un libro por
+  mes con sumas iguales, Por revisar, Documento soporte, hojas **«Siigo
+  <mes>»** con la plantilla de importación de comprobantes contables (solo
+  facturas revisadas, máximo 500 filas por hoja), Terceros nuevos e
+  instrucciones. Formato: Siigo Nube / Contador Nube, o Siigo Pyme / Contador
+  Windows (en Ajustes).
+- **Ajustes**: comprobante de Siigo (vacío hasta que el contador lo confirme),
+  NIT de la empresa, cuentas por defecto, plan de cuentas (lista base del PUC,
+  editable o reemplazable con el que exporta Siigo) y proveedores ya creados
+  en Siigo.
+
+Es un **borrador de trabajo**: los libros oficiales, el balance y las
+declaraciones salen de Siigo y los firma el contador público.
+
 ## Notificaciones
 
 Todo pasa por `NotificationService` ([`js/notificaciones.js`](js/notificaciones.js)).
@@ -217,6 +252,20 @@ abierto.
 4. Publica el sitio con la llave pública ya puesta. Cada dispositivo que active
    la campanita queda suscrito solo (tabla `push_suscripciones`).
 
+### 5. Contabilidad
+
+1. La sección 10 de [`supabase/schema.sql`](supabase/schema.sql) crea las
+   tablas `conta_*`, el consecutivo `CC-AAAA-MM-NNN` y el bucket **privado**
+   `contabilidad` (va incluida al pegar el archivo completo).
+2. **Edge Function** `leer-factura`: Dashboard → Edge Functions → Deploy a new
+   function → Via Editor, pega
+   [`supabase/functions/leer-factura/index.ts`](supabase/functions/leer-factura/index.ts)
+   y **apaga «Verify JWT»** (valida la sesión y el rol admin por dentro).
+3. **Llave de la IA** (solo para PDF y fotos; los XML no la necesitan): crea
+   una cuenta en la Claude Console (es aparte de claude.ai: el plan Pro no
+   trae créditos de API), recarga saldo, crea una llave y ponla en **Edge
+   Functions → Secrets** como `ANTHROPIC_API_KEY`. Nunca en el repo.
+
 ## Seguridad
 
 - El bucket de las fotos de obra es **privado**. El portal abre cada foto con
@@ -237,6 +286,11 @@ abierto.
 - La anon key de `config.js` es pública por diseño: sin sesión no abre nada,
   porque todas las tablas tienen RLS. La llave **privada** VAPID y la
   `service_role` nunca van al repo ni al navegador.
+- **Contabilidad**: las tablas `conta_*` y el bucket `contabilidad` (privado)
+  solo los abren administradores. La llave de la IA está únicamente en los
+  secretos de Supabase; `leer-factura` comprueba la sesión y el rol, y solo
+  lee archivos de ese bucket. ExcelJS y JSZip se cargan desde CDN con
+  `integrity` (SRI) y solo al entrar a Contabilidad.
 - Cada reporte y cada foto quedan atados al usuario que los creó.
 - Borrar un reporte borra también sus fotos del bucket.
 
@@ -257,10 +311,19 @@ portal/
 │   ├── store.js            # capa de datos (Supabase o demo/localStorage)
 │   ├── notificaciones.js   # NotificationService + campanita + panel
 │   ├── pdf.js              # dibujo del PDF (pdf-lib)
+│   ├── conta-puc.js        # contabilidad: lista base del PUC y sugerencia de cuenta
+│   ├── conta-asiento.js    # contabilidad: asiento, sumas iguales, validaciones
+│   ├── conta-store.js      # contabilidad: datos (Supabase o demo)
+│   ├── conta-xml.js        # contabilidad: lector de facturas DIAN (UBL 2.1)
+│   ├── conta-escaner.js    # contabilidad: escáner de fotos (esquinas, enderezado)
+│   ├── conta-excel.js      # contabilidad: Excel anual y hojas para Siigo
+│   ├── conta.js            # contabilidad: interfaz
 │   └── app.js              # lógica de la interfaz y rutas (#formatos, …)
 └── supabase/
     ├── schema.sql          # tablas + RLS + roles + eventos + storage
     ├── functions/notificar # Edge Function de Web Push
+    ├── functions/usuarios  # Edge Function: el admin cambia contraseñas
+    ├── functions/leer-factura # Edge Function: lee PDF y fotos con Claude Haiku 5.5
     └── vapid-keys.ps1      # genera las llaves VAPID (sin Node)
 ```
 

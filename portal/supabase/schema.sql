@@ -16,6 +16,8 @@
 --   6) Eventos: auditoría y avisos en vivo
 --   7) Dispositivos de cada cuenta (alertas de seguridad)
 --   8) Suscripciones Web Push
+--   9) Administrador: ve y gestiona todos los reportes
+--  10) Contabilidad: compras y gastos (solo administradores)
 -- ============================================================
 
 
@@ -532,3 +534,174 @@ create policy "obra_img_delete" on storage.objects
     bucket_id = 'reportes-obra'
     and ((storage.foldername(name))[1] = auth.uid()::text or public.es_admin())
   );
+
+
+-- ============================================================
+-- 10) CONTABILIDAD: compras y gastos (solo administradores)
+--     Facturas de proveedores → asiento contable → Excel anual
+--     para Siigo. Los trabajadores no ven nada de esto: todas las
+--     políticas piden es_admin(). Los originales (fotos, PDF, XML)
+--     van a un bucket PRIVADO.
+-- ============================================================
+
+-- Plan de cuentas. «uso» dice en qué lista sale cada cuenta:
+--   gasto / costo → lo que se compra   ·  iva → IVA descontable
+--   pago → contrapartida (caja, bancos, por pagar)   ·  otro
+create table if not exists public.conta_cuentas (
+  codigo     text primary key check (codigo ~ '^[0-9]{1,12}$'),
+  nombre     text not null,
+  uso        text not null default 'gasto' check (uso in ('gasto', 'costo', 'iva', 'pago', 'otro')),
+  claves     text not null default '',      -- palabras para sugerirla sola: «manto, imprimante»
+  activa     boolean not null default true,
+  updated_at timestamptz not null default now()
+);
+
+-- Proveedores. en_siigo = ya se creó en Siigo (sale o no en la hoja
+-- «Terceros nuevos» del Excel).
+create table if not exists public.conta_terceros (
+  nit        text primary key check (nit ~ '^[0-9]{3,15}$'),
+  dv         text not null default '',
+  tipo_doc   text not null default '31',    -- 31 NIT · 13 cédula · 22 cédula de extranjería
+  nombre     text not null default '',
+  direccion  text not null default '',
+  ciudad     text not null default '',
+  telefono   text not null default '',
+  correo     text not null default '',
+  en_siigo   boolean not null default false,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- Una fila por factura (o compra a no obligado a facturar). El
+-- asiento se arma de: conceptos (débitos al gasto/costo) + IVA
+-- descontable (débito) + cuenta_pago (crédito por el total).
+create table if not exists public.conta_facturas (
+  id              uuid primary key default gen_random_uuid(),
+  consecutivo     text not null unique,              -- CC-2026-12-001 (interno del portal)
+  fecha           date not null,                     -- fecha de EMISIÓN: decide el mes
+  tipo            text not null default 'factura_electronica'
+                    check (tipo in ('factura_electronica', 'factura_papel', 'documento_soporte')),
+  origen          text not null default 'manual' check (origen in ('xml', 'foto', 'pdf', 'manual')),
+  referencia      text not null default '',          -- número de la factura del proveedor
+  cufe            text not null default '',
+  tercero_nit     text not null default '',
+  tercero_nombre  text not null default '',
+  detalle         text not null default '',
+  glosa           text not null default '',
+  subtotal        numeric(16, 2) not null default 0, -- antes de impuestos
+  iva             numeric(16, 2) not null default 0, -- IVA descontable
+  otros_impuestos numeric(16, 2) not null default 0, -- INC, bolsas…: no se descuentan, van al gasto
+  total           numeric(16, 2) not null default 0,
+  conceptos       jsonb not null default '[]'::jsonb, -- [{ cuenta, detalle, valor }]
+  cuenta_iva      text not null default '',
+  cuenta_pago     text not null default '',
+  requiere_ds     boolean not null default false,    -- hay que emitir documento soporte en Siigo
+  estado          text not null default 'por_revisar' check (estado in ('por_revisar', 'revisada')),
+  archivo         text not null default '',          -- ruta del original en el bucket
+  archivo_tipo    text not null default '',
+  extraido        jsonb not null default '{}'::jsonb, -- lo que leyó la IA o el XML, tal cual
+  user_id         uuid default auth.uid() references auth.users (id) on delete set null,
+  created_at      timestamptz not null default now(),
+  updated_at      timestamptz not null default now()
+);
+
+create index if not exists conta_fact_fecha_idx on public.conta_facturas (fecha);
+create index if not exists conta_fact_nit_idx on public.conta_facturas (tercero_nit, fecha desc);
+-- Duplicados: la misma factura electrónica (CUFE) o el mismo número
+-- del mismo proveedor no entran dos veces.
+create unique index if not exists conta_fact_cufe_key on public.conta_facturas (cufe) where cufe <> '';
+create unique index if not exists conta_fact_ref_key on public.conta_facturas (tercero_nit, upper(referencia))
+  where tercero_nit <> '' and referencia <> '';
+
+-- Ajustes (comprobante de Siigo, cuentas por defecto, NIT de la empresa…)
+create table if not exists public.conta_config (
+  clave      text primary key,
+  valor      text not null default '',
+  updated_at timestamptz not null default now()
+);
+
+alter table public.conta_cuentas  enable row level security;
+alter table public.conta_terceros enable row level security;
+alter table public.conta_facturas enable row level security;
+alter table public.conta_config   enable row level security;
+
+drop policy if exists "conta_cuentas_admin" on public.conta_cuentas;
+create policy "conta_cuentas_admin" on public.conta_cuentas
+  for all to authenticated using (public.es_admin()) with check (public.es_admin());
+
+drop policy if exists "conta_terceros_admin" on public.conta_terceros;
+create policy "conta_terceros_admin" on public.conta_terceros
+  for all to authenticated using (public.es_admin()) with check (public.es_admin());
+
+drop policy if exists "conta_facturas_admin" on public.conta_facturas;
+create policy "conta_facturas_admin" on public.conta_facturas
+  for all to authenticated using (public.es_admin()) with check (public.es_admin());
+
+drop policy if exists "conta_config_admin" on public.conta_config;
+create policy "conta_config_admin" on public.conta_config
+  for all to authenticated using (public.es_admin()) with check (public.es_admin());
+
+drop trigger if exists conta_cuentas_updated_at on public.conta_cuentas;
+create trigger conta_cuentas_updated_at before update on public.conta_cuentas
+  for each row execute function public.tocar_updated_at();
+drop trigger if exists conta_terceros_updated_at on public.conta_terceros;
+create trigger conta_terceros_updated_at before update on public.conta_terceros
+  for each row execute function public.tocar_updated_at();
+drop trigger if exists conta_facturas_updated_at on public.conta_facturas;
+create trigger conta_facturas_updated_at before update on public.conta_facturas
+  for each row execute function public.tocar_updated_at();
+drop trigger if exists conta_config_updated_at on public.conta_config;
+create trigger conta_config_updated_at before update on public.conta_config
+  for each row execute function public.tocar_updated_at();
+
+-- Consecutivo interno por mes: CC-2026-12-001, CC-2026-12-002, …
+-- Usa la misma tabla «consecutivos» que los reportes.
+create or replace function public.siguiente_consecutivo_conta(p_fecha date)
+returns text
+language plpgsql security definer set search_path = public
+as $$
+declare
+  n bigint;
+  p text;
+begin
+  if not public.es_admin() then
+    raise exception 'Solo administradores';
+  end if;
+  if p_fecha is null then
+    raise exception 'Falta la fecha';
+  end if;
+  p := 'CC-' || to_char(p_fecha, 'YYYY-MM');
+  insert into public.consecutivos (prefijo, ultimo)
+  values (p, 1)
+  on conflict (prefijo) do update set ultimo = public.consecutivos.ultimo + 1
+  returning ultimo into n;
+  return p || '-' || lpad(n::text, 3, '0');
+end;
+$$;
+
+revoke all on function public.siguiente_consecutivo_conta(date) from public, anon;
+grant execute on function public.siguiente_consecutivo_conta(date) to authenticated;
+
+-- Originales: bucket PRIVADO, solo administradores.
+insert into storage.buckets (id, name, public)
+values ('contabilidad', 'contabilidad', false)
+on conflict (id) do nothing;
+
+update storage.buckets
+   set public = false,
+       file_size_limit = 15728640,          -- 15 MB por archivo
+       allowed_mime_types = array['image/jpeg', 'image/png', 'image/webp',
+                                  'application/pdf', 'application/xml', 'text/xml', 'application/zip']
+ where id = 'contabilidad';
+
+drop policy if exists "conta_arch_select" on storage.objects;
+create policy "conta_arch_select" on storage.objects
+  for select to authenticated using (bucket_id = 'contabilidad' and public.es_admin());
+
+drop policy if exists "conta_arch_insert" on storage.objects;
+create policy "conta_arch_insert" on storage.objects
+  for insert to authenticated with check (bucket_id = 'contabilidad' and public.es_admin());
+
+drop policy if exists "conta_arch_delete" on storage.objects;
+create policy "conta_arch_delete" on storage.objects
+  for delete to authenticated using (bucket_id = 'contabilidad' and public.es_admin());

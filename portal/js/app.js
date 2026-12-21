@@ -20,7 +20,8 @@
     el.textContent = msg;
     el.className = `toast ${type}`;
     clearTimeout(el._t);
-    el._t = setTimeout(() => el.classList.add("hidden"), 2800);
+    // los mensajes largos (contabilidad) se quedan más tiempo
+    el._t = setTimeout(() => el.classList.add("hidden"), Math.min(9000, Math.max(2800, String(msg).length * 55)));
   }
 
   function escapeHtml(s) {
@@ -45,6 +46,9 @@
       modal.querySelector("[data-close-modal]").onclick = () => done(false);
     });
   }
+
+  // para los módulos que viven en otros archivos (contabilidad)
+  window.PortalUI = { toast, escapeHtml, showConfirm };
 
   const fechaLarga = (iso) => {
     if (!iso) return "";
@@ -146,13 +150,14 @@
   /* ============================================================
      NAVEGACIÓN
      ============================================================ */
-  const VISTAS = ["formatos", "generar", "historial", "pagina", "usuarios"];
+  const VISTAS = ["formatos", "generar", "historial", "contabilidad", "pagina", "usuarios"];
   /* vista → hash de la URL (el formulario se comparte como #reporte) */
-  const HASH_DE = { formatos: "formatos", generar: "reporte", historial: "historial", pagina: "pagina", usuarios: "usuarios" };
+  const HASH_DE = { formatos: "formatos", generar: "reporte", historial: "historial", contabilidad: "contabilidad",
+    pagina: "pagina", usuarios: "usuarios" };
 
   function switchView(view) {
-    // «Administrar página» es solo de administradores (el servidor también lo exige)
-    if (view === "pagina" && !Store.esAdmin()) view = "formatos";
+    // «Administrar página» y «Contabilidad» son solo de administradores (el servidor también lo exige)
+    if ((view === "pagina" || view === "contabilidad") && !Store.esAdmin()) view = "formatos";
     if (view === "usuarios" && !Store.esDueno()) view = "formatos";
     const nav = view === "generar" ? "formatos" : view;   // el formulario cuelga de «Formatos»
     $$(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === nav));
@@ -162,6 +167,7 @@
     if (view === "historial") renderHistorial();
     if (view === "pagina") renderProyectos();
     if (view === "usuarios") renderUsuarios();
+    if (view === "contabilidad") window.Conta.mostrar();
   }
 
   /* #reporte abre un formulario en blanco; lo demás, la vista que diga */

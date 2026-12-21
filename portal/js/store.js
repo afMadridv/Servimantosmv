@@ -225,6 +225,9 @@
 
     esAdmin() { return currentProfile?.rol === "admin"; },
 
+    /* Para ContaStore (contabilidad): mismo cliente y misma sesión. */
+    _cliente() { return sb; },
+
     /* La cuenta dueña: la única que gestiona usuarios (contraseñas).
        El servidor (Edge Function «usuarios») lo vuelve a comprobar. */
     esDueno() {

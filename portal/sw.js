@@ -13,7 +13,7 @@
 
    OJO: al cambiar este archivo o la lista APP_SHELL, sube VERSION.
    ============================================================ */
-const VERSION = "2026-12-14.1";
+const VERSION = "2026-12-20.1";
 const SHELL = `sm-shell-${VERSION}`;
 const RUNTIME = "sm-runtime";          // CDNs y fuentes: viven entre versiones
 
@@ -29,6 +29,13 @@ const APP_SHELL = [
   "./js/pdf.js",
   "./js/pwa.js",
   "./js/notificaciones.js",
+  "./js/conta-puc.js",
+  "./js/conta-asiento.js",
+  "./js/conta-store.js",
+  "./js/conta-xml.js",
+  "./js/conta-escaner.js",
+  "./js/conta-excel.js",
+  "./js/conta.js",
   "./js/app.js",
   "./icons/icon.svg",
   "./icons/icon-192.png",          // el de 512 pesa ~240 KB: lo baja el navegador al instalar, no el SW
