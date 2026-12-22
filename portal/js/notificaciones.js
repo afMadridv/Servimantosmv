@@ -529,7 +529,7 @@
   }
 
   function pintarPanel(pestana) {
-    document.querySelectorAll(".nf-tab").forEach((t) => {
+    document.querySelectorAll("#nf-panel .nf-tab").forEach((t) => {
       const on = t.dataset.tab === pestana;
       t.classList.toggle("on", on);
       t.setAttribute("aria-selected", String(on));
@@ -691,7 +691,7 @@
       if (PWA.puedeInstalar()) { await PWA.instalar(); pintarInstalar(); }
       else abrirModalPermiso("ios-instalar");
     });
-    document.querySelectorAll(".nf-tab").forEach((t) =>
+    document.querySelectorAll("#nf-panel .nf-tab").forEach((t) =>
       t.addEventListener("click", () => pintarPanel(t.dataset.tab)));
     $("#nf-clear")?.addEventListener("click", () => {
       inbox = [];

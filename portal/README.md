@@ -88,7 +88,8 @@ esas desaparecen y solo se ven los de verdad.
 
 Solo para administradores (el servidor también lo exige con RLS). Compras y
 gastos de la empresa (SAS responsable de IVA, no agente de retención),
-organizados por **año → mes de la fecha de emisión**.
+organizados por **año → mes de la fecha de emisión**. Cuatro secciones:
+**Compras**, **Ventas**, **IVA** y **Resultados**.
 
 - **Entradas**: el ZIP o XML de la factura electrónica de la DIAN se lee
   **exacto en el navegador**, sin IA. Los PDF y las fotos los lee **Claude
@@ -115,6 +116,29 @@ organizados por **año → mes de la fecha de emisión**.
   NIT de la empresa, cuentas por defecto, plan de cuentas (lista base del PUC,
   editable o reemplazable con el que exporta Siigo) y proveedores ya creados
   en Siigo.
+
+**Fase 2: ventas, IVA y resultados** (solo cuentan los documentos revisados):
+
+- **Ventas**: se emiten en Siigo y aquí se sube su ZIP/XML (o se registran a
+  mano). No salen en las hojas de Siigo: quedarían dobles. Con el NIT de la
+  empresa en Ajustes, el portal separa solo ventas de compras. Cada venta
+  guarda retefuente, reteIVA y reteICA.
+- **Notas crédito** de ventas y compras: valores en positivo, el portal los
+  resta. La de compra hereda cuenta y tratamiento del IVA de su factura.
+- **IVA de las compras**: Ajustes → «Las ventas cobran IVA sobre…». *La
+  utilidad* (por defecto): el IVA de las cuentas de costo se suma al costo y
+  el de los gastos se descuenta. *Todo el valor*: se descuenta todo. Se puede
+  cambiar en cada factura.
+- **IVA**: borrador del formulario 300 por cuatrimestre con sus casillas, en
+  miles. El saldo a favor pasa solo al período siguiente o se escribe.
+- **Resultados**: estado de resultados por mes y año, más un registro mensual
+  de nómina, seguridad social, intereses, impuestos y depreciación (no pasa a
+  Siigo).
+- El Excel anual suma las hojas Resultados, IVA y Ventas.
+
+> La DIAN (concepto 003524 int. 415 de 2025; oficio 16896 int. 1785 de 2026)
+> dice que las obras para mantener una edificación no son construcción y pagan
+> IVA sobre todo el valor. El contador debe confirmar cuál aplica.
 
 Es un **borrador de trabajo**: los libros oficiales, el balance y las
 declaraciones salen de Siigo y los firma el contador público.
@@ -256,7 +280,8 @@ abierto.
 
 1. La sección 10 de [`supabase/schema.sql`](supabase/schema.sql) crea las
    tablas `conta_*`, el consecutivo `CC-AAAA-MM-NNN` y el bucket **privado**
-   `contabilidad` (va incluida al pegar el archivo completo).
+   `contabilidad`; la sección 12 agrega ventas, notas crédito y registro
+   mensual (van incluidas al pegar el archivo completo).
 2. **Edge Function** `leer-factura`: Dashboard → Edge Functions → Deploy a new
    function → Via Editor, pega
    [`supabase/functions/leer-factura/index.ts`](supabase/functions/leer-factura/index.ts)
@@ -314,10 +339,13 @@ portal/
 │   ├── conta-puc.js        # contabilidad: lista base del PUC y sugerencia de cuenta
 │   ├── conta-asiento.js    # contabilidad: asiento, sumas iguales, validaciones
 │   ├── conta-store.js      # contabilidad: datos (Supabase o demo)
+│   ├── conta-calculos.js   # contabilidad: formulario 300 y estado de resultados
 │   ├── conta-xml.js        # contabilidad: lector de facturas DIAN (UBL 2.1)
 │   ├── conta-escaner.js    # contabilidad: escáner de fotos (esquinas, enderezado)
 │   ├── conta-excel.js      # contabilidad: Excel anual y hojas para Siigo
 │   ├── conta.js            # contabilidad: interfaz
+│   ├── conta-ventas.js     # contabilidad: ventas y su editor
+│   ├── conta-informes.js   # contabilidad: pantallas de IVA y Resultados
 │   └── app.js              # lógica de la interfaz y rutas (#formatos, …)
 └── supabase/
     ├── schema.sql          # tablas + RLS + roles + eventos + storage

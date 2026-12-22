@@ -5,8 +5,12 @@
    «Por revisar» hasta que una persona la revise; el Excel anual
    para Siigo solo se descarga al hacer clic en «Descargar».
 
+   Secciones: Compras (aquí) · Ventas (conta-ventas.js) · IVA y
+   Resultados (conta-informes.js). Todas comparten el año y los datos
+   de «est», que se pasan por ContaBase.
+
    Depende de: ContaStore, ContaAsiento, ContaPUC, ContaXML,
-   ContaEscaner, ContaExcel y PortalUI (app.js).
+   ContaCalculos, ContaEscaner, ContaExcel y PortalUI (app.js).
    ============================================================ */
 (function () {
   const $ = (sel, raiz = document) => raiz.querySelector(sel);
@@ -45,13 +49,25 @@
     return cargando[nombre];
   }
 
+  const SECCIONES = {
+    compras: { nombre: "Compras", subir: "+ Subir facturas",
+      ayuda: "Sube el ZIP o el XML de la factura electrónica (se lee exacto), un PDF o una foto (los lee la IA y tú revisas). Cada factura va al mes de su fecha de emisión." },
+    ventas: { nombre: "Ventas", subir: "+ Subir ventas",
+      ayuda: "Sube el ZIP o el XML de cada factura y nota crédito que emites en Siigo. Aquí solo se usan para el IVA y los resultados: no se vuelven a pasar a Siigo." },
+    iva: { nombre: "IVA", ayuda: "Borrador del formulario 300 por cuatrimestre. Solo cuentan los documentos revisados. Lo confirma y lo presenta tu contador." },
+    resultados: { nombre: "Resultados", ayuda: "Lo que se ganó cada mes: ventas menos costos y gastos, sin IVA descontable. Solo cuentan los documentos revisados." },
+  };
+
   /* ---------- estado ---------- */
   const est = {
     montado: false,
     anio: new Date().getFullYear(),
     mes: new Date().getMonth(),
+    seccion: "compras",
     pestana: "facturas",
     facturas: [],
+    ventas: [],
+    mensual: [],
     cuentas: [],
     porCodigo: new Map(),
     hojas: [],          // cuentas de movimiento (sin hijas), las que se eligen
@@ -94,17 +110,20 @@
         </div>
         <div class="conta-acciones">
           <button type="button" class="btn btn-primary" id="conta-subir">+ Subir facturas</button>
-          <button type="button" class="btn btn-ghost" id="conta-camara">Tomar foto</button>
+          <button type="button" class="btn btn-ghost" id="conta-camara" data-solo="compras">Tomar foto</button>
           <button type="button" class="btn btn-ghost" id="conta-manual">Registrar a mano</button>
           <button type="button" class="btn btn-ghost" id="conta-excel">Descargar Excel</button>
           <button type="button" class="btn btn-ghost" id="conta-ajustes">Ajustes</button>
         </div>
       </div>
-      <p class="field-hint conta-ayuda">Sube el ZIP o el XML de la factura electrónica (se lee exacto), un PDF o una foto (los lee la IA y tú revisas). Cada factura va al mes de su fecha de emisión.</p>
+      <div class="conta-secciones" role="tablist" aria-label="Secciones de contabilidad">
+        ${Object.entries(SECCIONES).map(([k, v]) => `<button type="button" class="nf-tab" data-seccion="${k}" role="tab">${v.nombre}</button>`).join("")}
+      </div>
+      <p class="field-hint conta-ayuda" id="conta-ayuda"></p>
       <div class="conta-meses" id="conta-meses" role="tablist" aria-label="Meses"></div>
       <div class="conta-cola hidden" id="conta-cola" aria-live="polite"></div>
       <div class="conta-resumen" id="conta-resumen"></div>
-      <div class="conta-tabs" role="tablist">
+      <div class="conta-tabs" role="tablist" data-solo="compras">
         <button type="button" class="nf-tab on" data-pestana="facturas" role="tab">Facturas</button>
         <button type="button" class="nf-tab" data-pestana="diario" role="tab">Libro diario</button>
         <button type="button" class="nf-tab" data-pestana="cuentas" role="tab">Totales por cuenta</button>
@@ -132,7 +151,13 @@
         if (files.length) procesarArchivos(files);
       });
     }
-    $("#conta-manual").onclick = () => abrirEditor(nuevaManual(), true);
+    $("#conta-manual").onclick = () => (est.seccion === "ventas"
+      ? window.ContaVentas.abrirEditor(window.ContaVentas.nuevaManual(), true) : abrirEditor(nuevaManual(), true));
+    $$("[data-seccion]", raiz).forEach((b) => b.addEventListener("click", () => {
+      est.seccion = b.dataset.seccion;
+      if (!colaActiva) $("#conta-cola").classList.add("hidden");   // el resultado de la subida ya se vio
+      pintar();
+    }));
     $("#conta-excel").onclick = descargarExcel;
     $("#conta-ajustes").onclick = abrirAjustes;
     $$("[data-anio]", raiz).forEach((b) => b.addEventListener("click", async () => {
@@ -175,8 +200,13 @@
   }
 
   async function cargarFacturas() {
+    const anio = est.anio;
     try {
-      est.facturas = await ContaStore.facturasDelAnio(est.anio);
+      const [facturas, ventas, mensual] = await Promise.all([
+        ContaStore.facturasDelAnio(anio), ContaStore.ventasDelAnio(anio), ContaStore.mensualDelAnio(anio),
+      ]);
+      if (anio !== est.anio) return;   // cambió de año mientras cargaba
+      Object.assign(est, { facturas, ventas, mensual });
     } catch (e) {
       $("#conta-panel").innerHTML = `<div class="empty-state">No se pudieron leer las facturas.<br><small>${esc(e.message || "")}</small></div>`;
       return;
@@ -184,13 +214,32 @@
     pintar();
   }
 
-  function pintar() { pintarMeses(); pintarResumen(); pintarPanel(); }
+  function pintar() {
+    const s = SECCIONES[est.seccion];
+    const raiz = $("#conta-root");
+    $$("[data-seccion]", raiz).forEach((b) => {
+      b.classList.toggle("on", b.dataset.seccion === est.seccion);
+      b.setAttribute("aria-selected", b.dataset.seccion === est.seccion ? "true" : "false");
+    });
+    $("#conta-ayuda").textContent = s.ayuda;
+    $("#conta-subir").textContent = s.subir || "";
+    for (const id of ["#conta-subir", "#conta-manual"]) $(id).classList.toggle("hidden", !s.subir);
+    $$("[data-solo]", raiz).forEach((el) => el.classList.toggle("hidden", el.dataset.solo !== est.seccion));
+    $("#conta-meses").classList.toggle("hidden", est.seccion === "iva");
+    $("#conta-resumen").classList.toggle("hidden", !s.subir);
+    if (est.seccion !== "iva") pintarMeses();
+    if (est.seccion === "ventas") window.ContaVentas.pintar();
+    else if (est.seccion === "iva") window.ContaInformes.pintarIva();
+    else if (est.seccion === "resultados") window.ContaInformes.pintarResultados();
+    else { pintarResumen(); pintarPanel(); }
+  }
 
   /* ---------- meses ---------- */
   function pintarMeses() {
     const caja = $("#conta-meses");
+    const lista = est.seccion === "ventas" ? est.ventas : est.seccion === "resultados" ? [...est.facturas, ...est.ventas] : est.facturas;
     caja.innerHTML = MES_CORTO.map((m, i) => {
-      const del = est.facturas.filter((f) => Number(f.fecha.slice(5, 7)) - 1 === i);
+      const del = lista.filter((f) => Number(f.fecha.slice(5, 7)) - 1 === i);
       const pend = del.filter((f) => f.estado !== "revisada").length;
       return `<button type="button" class="conta-mes ${i === est.mes ? "on" : ""} ${del.length ? "" : "vacio"}"
           role="tab" aria-selected="${i === est.mes}" data-mes="${i}"
@@ -211,14 +260,16 @@
     const fs = delMes();
     const pend = fs.filter((f) => f.estado !== "revisada").length;
     const ds = fs.filter((f) => f.requiere_ds).length;
-    const suma = (k) => fs.reduce((s, f) => s + A().cent(f[k]), 0) / 100;
-    const base = fs.reduce((s, f) => s + f.conceptos.reduce((t, c) => t + A().cent(c.valor), 0), 0) / 100;
+    const suma = (fn) => fs.reduce((s, f) => s + A().signo(f) * A().cent(fn(f)), 0) / 100;
+    const base = suma((f) => f.conceptos.reduce((t, c) => t + A().cent(c.valor), 0) / 100);
+    const alCosto = suma((f) => (f.iva_tratamiento === "costo" ? f.iva : 0));
     $("#conta-resumen").innerHTML = `
       <div class="cr-item"><small>${MESES[est.mes]} ${est.anio}</small><strong>${fs.length} factura${fs.length === 1 ? "" : "s"}</strong></div>
       <div class="cr-item ${pend ? "alerta" : ""}"><small>Por revisar</small><strong>${pend}</strong></div>
       <div class="cr-item"><small>Compras y gastos</small><strong>${A().fmtPesos(base)}</strong></div>
-      <div class="cr-item"><small>IVA descontable</small><strong>${A().fmtPesos(suma("iva"))}</strong></div>
-      <div class="cr-item"><small>Total facturas</small><strong>${A().fmtPesos(suma("total"))}</strong></div>
+      <div class="cr-item"><small>IVA descontable</small><strong>${A().fmtPesos(suma(A().ivaDescontable))}</strong></div>
+      ${alCosto ? `<div class="cr-item"><small>IVA sumado al costo</small><strong>${A().fmtPesos(alCosto)}</strong></div>` : ""}
+      <div class="cr-item"><small>Total facturas</small><strong>${A().fmtPesos(suma((f) => f.total))}</strong></div>
       ${ds ? `<div class="cr-item alerta"><small>Documento soporte</small><strong>${ds} por emitir en Siigo</strong></div>` : ""}`;
   }
 
@@ -246,9 +297,10 @@
         </span>
         <span class="cf-badges">
           <span class="cf-badge">${esc(ORIGEN[f.origen] || "")}</span>
+          ${f.tipo === "nota_credito" ? '<span class="cf-badge nc" title="Nota crédito: resta">NC</span>' : ""}
           ${f.requiere_ds ? '<span class="cf-badge ds" title="Requiere documento soporte">DS</span>' : ""}
         </span>
-        <span class="cf-total">${A().fmtPesos(f.total)}</span>
+        <span class="cf-total">${A().fmtPesos(A().signo(f) * f.total)}</span>
       </button>`).join("")}</div>`;
     $$(".cf-card", panel).forEach((b) => b.addEventListener("click", () => {
       const f = est.facturas.find((x) => x.id === b.dataset.id);
@@ -349,18 +401,20 @@
     };
 
     let guardadas = 0;
-    let ultimaFecha = null;
+    let ultima = null;
     for (let i = 0; i < files.length; i++) {
       try {
         marcar(i, "Leyendo…", "trabajando");
         const f = await procesarUno(files[i], (t) => marcar(i, t, "trabajando"));
         if (!f) { marcar(i, "Cancelada", "nada"); continue; }
         if (f.repetida) { marcar(i, `Repetida: ya está como ${f.repetida}`, "aviso"); continue; }
-        est.facturas.push(f);
+        const venta = "cliente_nombre" in f;
+        // solo entra a la lista en pantalla si es del año que se ve
+        if (Number(f.fecha.slice(0, 4)) === est.anio) (venta ? est.ventas : est.facturas).push(f);
         guardadas++;
-        ultimaFecha = f.fecha;
+        ultima = { fecha: f.fecha, seccion: venta ? "ventas" : "compras" };
         const nota = f.extraido?.dudas ? " · revisa: hay dudas" : "";
-        marcar(i, `✓ ${f.consecutivo} · ${A().corto(f.tercero_nombre || "sin proveedor", 28)} · ${A().fmtPesos(f.total)}${nota}`,
+        marcar(i, `✓ ${venta ? `Venta ${f.numero}` : f.consecutivo} · ${A().corto((venta ? f.cliente_nombre : f.tercero_nombre) || "sin nombre", 28)} · ${A().fmtPesos(f.total)}${nota}`,
           f.extraido?.dudas ? "aviso" : "ok");
       } catch (e) {
         console.error(e);
@@ -374,9 +428,10 @@
     cerrar.onclick = () => cola.classList.add("hidden");
 
     // lleva a la vista del mes de la última factura subida
-    if (ultimaFecha) {
-      const anio = Number(ultimaFecha.slice(0, 4));
-      est.mes = Number(ultimaFecha.slice(5, 7)) - 1;
+    if (ultima) {
+      const anio = Number(ultima.fecha.slice(0, 4));
+      est.mes = Number(ultima.fecha.slice(5, 7)) - 1;
+      est.seccion = ultima.seccion;
       if (anio !== est.anio) {
         est.anio = anio;
         $("#conta-anio").textContent = anio;
@@ -385,6 +440,7 @@
         return;
       }
       est.facturas.sort((a, b) => a.fecha.localeCompare(b.fecha) || a.consecutivo.localeCompare(b.consecutivo));
+      est.ventas.sort((a, b) => a.fecha.localeCompare(b.fecha) || a.numero.localeCompare(b.numero));
     }
     est.terceros = await ContaStore.terceros().catch(() => est.terceros);
     pintar();
@@ -395,10 +451,19 @@
     const tipo = tipoArchivo(file);
     if (!tipo) throw new Error("Tipo de archivo no admitido (usa ZIP, XML, PDF o foto).");
 
+    if (est.seccion === "ventas" && tipo !== "xml") {
+      throw new Error("Las ventas se suben con el ZIP o el XML que da Siigo. Si no lo tienes, usa «Registrar a mano».");
+    }
+
     let datos, archivo = "", archivoTipo = "", origen = tipo;
     if (tipo === "xml") {
       await cargarLib("JSZip");
       datos = await ContaXML.leer(file);
+      // con el NIT de la empresa el XML dice solo si es venta o compra
+      const nitEmpresa = String(est.config.empresa_nit || "").replace(/\D/g, "");
+      if (nitEmpresa ? datos.proveedor.nit === nitEmpresa : est.seccion === "ventas") {
+        return window.ContaVentas.guardarLeida(datos, file, avisar);
+      }
       const dup = await ContaStore.duplicado({ cufe: datos.cufe, nit: datos.proveedor.nit, referencia: datos.numero });
       if (dup) return { repetida: dup.consecutivo };
       ({ ruta: archivo, tipo: archivoTipo } = await ContaStore.subirArchivo(file, file.name));
@@ -431,6 +496,7 @@
     const factura = A().desdeLectura(datos, {
       origen, cuentas: est.cuentas, config: est.config,
       ultimaCuenta: await ContaStore.ultimaCuentaDe(nit),
+      original: datos.tipo === "nota_credito" ? await ContaStore.facturaOriginal(nit, datos.afecta) : null,
       archivo, archivoTipo,
     });
     if (tipo === "xml" && est.config.empresa_nit && datos.cliente_nit &&
@@ -466,6 +532,8 @@
   let edOriginal = null;  // factura tal como está guardada (null = nueva)
   let edSucio = false;
   let glosaManual = false;
+  let ivaManual = false;    // eligió a mano si el IVA se descuenta o va al costo
+  let claseManual = false;
 
   function crearEditor() {
     if ($("#cf-modal")) return;
@@ -509,6 +577,9 @@
     if (!ed.conceptos.length) ed.conceptos = [{ cuenta: "", detalle: "", valor: 0 }];
     edSucio = !!nueva;
     glosaManual = !!(ed.glosa && ed.glosa !== A().glosaPorDefecto(ed));
+    const c0 = ed.conceptos[0].cuenta;
+    ivaManual = !nueva && !!c0 && ed.iva_tratamiento !== ContaPUC.tratamientoIva(c0, est.cuentas, est.config);
+    claseManual = !nueva && !!c0 && ed.clase !== ContaPUC.claseDe(c0);
     $("#cf-titulo").textContent = nueva ? "Registrar factura a mano" : `Factura ${ed.consecutivo}`;
     $("#cf-borrar").classList.toggle("hidden", !!nueva);
     pintarEstadoEditor();
@@ -558,6 +629,7 @@
     if (ex.forma_pago === "credito" && !String(ed.cuenta_pago).startsWith("2")) {
       av.push(["info", "La factura dice «crédito». Si todavía no la pagas, cambia «Pagada con» a proveedores o cuentas por pagar."]);
     }
+    if (ed.tipo === "nota_credito") av.push(["info", `Nota crédito${ed.afecta ? ` de la factura ${ed.afecta}` : ""}: escribe los valores en positivo; el portal los resta.`]);
     if (ed.requiere_ds) av.push(["info", "Compra a quien no factura: emite el documento soporte en Siigo con estos datos."]);
     return av.map(([c, t]) => `<p class="cf-aviso ${c}">${esc(t)}</p>`).join("");
   }
@@ -594,7 +666,7 @@
       <div class="form-section-title">Valores</div>
       <div class="form-row">
         ${monto("subtotal", "Subtotal (antes de impuestos)")}
-        ${monto("iva", "IVA", "Descontable: va a su propia cuenta.")}
+        ${monto("iva", "IVA")}
       </div>
       <div class="form-row">
         ${monto("otros_impuestos", "Otros impuestos (INC, bolsas)", "No se descuentan: van al gasto.")}
@@ -602,6 +674,18 @@
       </div>
 
       <div class="form-section-title">Contabilización</div>
+      ${f.tipo === "nota_credito" ? `<label class="field"><span>Factura que corrige</span>
+        <input type="text" data-k="afecta" maxlength="60" value="${esc(f.afecta)}" placeholder="Ej: FE-1234" /></label>` : ""}
+      <div class="form-row">
+        <label class="field"><span>El IVA de esta compra</span><select data-k="iva_tratamiento">
+          <option value="descontable" ${f.iva_tratamiento === "costo" ? "" : "selected"}>Se descuenta en la declaración</option>
+          <option value="costo" ${f.iva_tratamiento === "costo" ? "selected" : ""}>Se suma al costo o gasto</option></select>
+          <small class="field-hint">${est.config.iva_base === "total" ? "Con IVA sobre el total, se descuenta." : "Con IVA sobre la utilidad, el de los costos de obra no se descuenta."}</small></label>
+        <label class="field"><span>Se compró</span><select data-k="clase">
+          <option value="bien" ${f.clase === "servicio" ? "" : "selected"}>Un bien (materiales, cosas)</option>
+          <option value="servicio" ${f.clase === "servicio" ? "selected" : ""}>Un servicio</option></select>
+          <small class="field-hint">Decide la casilla del formulario 300.</small></label>
+      </div>
       <div class="cf-conceptos" id="cf-conceptos"></div>
       <button type="button" class="btn btn-ghost btn-sm" id="cf-add-concepto">+ Dividir en otra cuenta</button>
       <div class="form-row cf-mt">
@@ -630,9 +714,13 @@
         ed[k] = el.type === "checkbox" ? el.checked : el.value;
         if (k === "tercero_nit") ed[k] = el.value.replace(/\D/g, "");
         if (k === "glosa") glosaManual = !!el.value.trim();
+        if (k === "clase") claseManual = true;
+        if (k === "iva_tratamiento") { ivaManual = true; sincronizarConcepto(); pintarConceptos(); }
         if (k === "tipo") {
           ed.requiere_ds = ed.tipo === "documento_soporte";
-          $('[data-k="requiere_ds"]', form).checked = ed.requiere_ds;
+          pintarFormulario();   // la nota crédito muestra un campo más
+          edSucio = true;
+          return cambio();
         }
         if (k === "tercero_nombre") {
           const t = est.terceros.find((x) => x.nombre === el.value);
@@ -648,7 +736,7 @@
       const c0 = ed.conceptos[0];
       if (c0 && !c0.cuenta) {
         const ultima = await ContaStore.ultimaCuentaDe(ed.tercero_nit);
-        if (ultima) { c0.cuenta = ultima; pintarConceptos(); }
+        if (ultima) { c0.cuenta = ultima; seguirCuenta(); pintarConceptos(); }
       }
       cambio();
     });
@@ -667,10 +755,24 @@
     };
   }
 
-  /* Con un solo concepto, su valor sigue al total: total − IVA */
+  /* Al elegir la cuenta, el IVA y la clase la siguen (si no se
+     cambiaron a mano) */
+  function seguirCuenta() {
+    const cuenta = ed.conceptos[0]?.cuenta;
+    if (!cuenta) return;
+    if (!ivaManual) ed.iva_tratamiento = ContaPUC.tratamientoIva(cuenta, est.cuentas, est.config);
+    if (!claseManual) ed.clase = ContaPUC.claseDe(cuenta);
+    for (const k of ["iva_tratamiento", "clase"]) {
+      const el = $(`#cf-form [data-k="${k}"]`);
+      if (el) el.value = ed[k];
+    }
+    sincronizarConcepto();
+  }
+
+  /* Con un solo concepto, su valor sigue al total: total − IVA descontable */
   function sincronizarConcepto() {
     if (ed.conceptos.length === 1) {
-      ed.conceptos[0].valor = A().pesos(A().cent(ed.total) - A().cent(ed.iva));
+      ed.conceptos[0].valor = A().pesos(A().cent(ed.total) - A().cent(A().ivaDescontable(ed)));
       const inp = $('#cf-conceptos [data-c="valor"]');
       if (inp && document.activeElement !== inp) inp.value = ed.conceptos[0].valor ? A().fmt.format(ed.conceptos[0].valor) : "";
     }
@@ -684,13 +786,17 @@
         <label class="field"><span>${varios ? `Cuenta ${i + 1}` : "Cuenta del gasto o costo"} *</span>
           <select data-c="cuenta">${opcionesCuenta(["gasto", "costo"], c.cuenta)}</select></label>
         ${varios ? `<label class="field"><span>Detalle</span><input type="text" data-c="detalle" maxlength="200" value="${esc(c.detalle)}" placeholder="Opcional" /></label>` : ""}
-        <label class="field cf-valor"><span>Valor${varios ? "" : " (total − IVA)"}</span>
+        <label class="field cf-valor"><span>Valor${varios ? "" : A().ivaDescontable(ed) ? " (total − IVA)" : " (total)"}</span>
           <input type="text" inputmode="decimal" data-c="valor" value="${esc(c.valor ? A().fmt.format(c.valor) : "")}" ${varios ? "" : "readonly"} /></label>
         ${varios ? `<button type="button" class="icon-btn danger" data-quitar aria-label="Quitar este concepto">${window.ICONS.trash}</button>` : ""}
       </div>`).join("");
     $$(".cf-concepto", caja).forEach((fila) => {
       const i = Number(fila.dataset.i);
-      $('[data-c="cuenta"]', fila).addEventListener("change", (e) => { ed.conceptos[i].cuenta = e.target.value; cambio(); });
+      $('[data-c="cuenta"]', fila).addEventListener("change", (e) => {
+        ed.conceptos[i].cuenta = e.target.value;
+        if (i === 0) seguirCuenta();
+        cambio();
+      });
       const det = $('[data-c="detalle"]', fila);
       if (det) det.addEventListener("input", (e) => { ed.conceptos[i].detalle = e.target.value; cambio(); });
       const val = $('[data-c="valor"]', fila);
@@ -803,7 +909,7 @@
      ============================================================ */
   async function descargarExcel() {
     const b = $("#conta-excel");
-    if (!est.facturas.length) { ui().toast(`No hay facturas en ${est.anio}.`, "error"); return; }
+    if (!est.facturas.length && !est.ventas.length) { ui().toast(`No hay facturas en ${est.anio}.`, "error"); return; }
     b.disabled = true;
     const texto = b.textContent;
     b.textContent = "Armando Excel…";
@@ -811,10 +917,13 @@
       await cargarLib("ExcelJS");
       const terceros = await ContaStore.terceros();
       const r = await ContaExcel.descargar({
-        anio: est.anio, facturas: est.facturas, cuentas: est.cuentas, terceros, config: est.config,
+        anio: est.anio, facturas: est.facturas, ventas: est.ventas, mensual: est.mensual,
+        cuentas: est.cuentas, terceros, config: est.config,
       });
       const pend = est.facturas.filter((f) => f.estado !== "revisada").length;
+      const vPend = est.ventas.filter((v) => v.estado !== "revisada").length;
       const partes = ["Excel descargado."];
+      if (vPend) partes.push(`${vPend} venta${vPend === 1 ? "" : "s"} por revisar: no cuenta${vPend === 1 ? "" : "n"} en IVA ni resultados.`);
       if (pend) partes.push(`${pend} factura${pend === 1 ? " sigue" : "s siguen"} por revisar y no pasa${pend === 1 ? "" : "n"} a Siigo.`);
       if (r.tercerosNuevos) partes.push(`${r.tercerosNuevos} proveedor${r.tercerosNuevos === 1 ? "" : "es"} nuevo${r.tercerosNuevos === 1 ? "" : "s"} para crear en Siigo.`);
       partes.push(...r.avisos.slice(0, 2));
@@ -913,9 +1022,16 @@
       <div class="form-section-title">Empresa</div>
       <div class="form-row">
         <label class="field"><span>NIT de la empresa</span><input type="text" inputmode="numeric" data-cfg="empresa_nit" maxlength="15" value="${esc(c.empresa_nit)}" placeholder="Sin dígito de verificación" />
-          <small class="field-hint">Avisa si llega una factura a nombre de otro NIT.</small></label>
+          <small class="field-hint">Separa solo las ventas de las compras al subirlas, y avisa si llega una a nombre de otro NIT.</small></label>
         <label class="field"><span>Nombre</span><input type="text" data-cfg="empresa_nombre" maxlength="120" value="${esc(c.empresa_nombre)}" /></label>
       </div>
+      <div class="form-section-title">IVA</div>
+      <label class="field"><span>Las ventas cobran IVA sobre…</span>
+        <select data-cfg="iva_base">
+          <option value="utilidad" ${c.iva_base === "total" ? "" : "selected"}>La utilidad (contrato con AIU)</option>
+          <option value="total" ${c.iva_base === "total" ? "selected" : ""}>Todo el valor del trabajo</option>
+        </select>
+        <small class="field-hint">Sobre la utilidad: el IVA de los materiales y costos de obra se suma al costo. Sobre el total: todo el IVA de las compras se descuenta. Cambiarlo solo afecta las facturas nuevas.</small></label>
       <div class="form-section-title">Cuentas por defecto</div>
       <div class="form-row">
         <label class="field"><span>Pagada de contado</span>${sel("cuenta_contado", ["pago"])}</label>
@@ -1140,5 +1256,7 @@
     };
   }
 
+  /* lo que comparten conta-ventas.js y conta-informes.js */
+  window.ContaBase = { $, $$, esc, ui, est, MESES, MES_CORTO, fechaCorta, pintar };
   window.Conta = { mostrar };
 })();

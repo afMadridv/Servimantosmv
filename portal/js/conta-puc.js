@@ -80,6 +80,8 @@
     comprobante_tipo: "",        // Nube: código numérico del comprobante · Pyme: la letra
     comprobante_codigo: "",      // solo Pyme
     siigo_impuesto_iva: "",      // Nube, opcional: código del impuesto IVA en Siigo
+    iva_base: "utilidad",        // utilidad = la venta cobra IVA sobre la utilidad (AIU): el IVA de los costos no se
+                                 // descuenta · total = IVA sobre todo el valor: todo el IVA de compras se descuenta
     empresa_nit: "",
     empresa_nombre: "SERVIMANTOS MV S.A.S.",
   };
@@ -107,5 +109,17 @@
     return mejor;
   }
 
-  window.ContaPUC = { BASE, CONFIG, sugerirCuenta, normalizar };
+  /* ¿La cuenta es de cosas o de servicios? Solo decide la casilla del
+     formulario 300; se puede cambiar en cada factura. */
+  const BIENES = /^(613015|510551|514525|519520|519525|519530|519535|1[2-5])/;
+  const claseDe = (codigo) => (BIENES.test(String(codigo || "")) ? "bien" : "servicio");
+
+  /* ¿El IVA de esta cuenta se descuenta o se suma al costo? */
+  function tratamientoIva(codigo, cuentas, config) {
+    if (config.iva_base === "total") return "descontable";
+    const uso = (cuentas.find((c) => c.codigo === codigo) || {}).uso;
+    return uso === "costo" ? "costo" : "descontable";
+  }
+
+  window.ContaPUC = { BASE, CONFIG, sugerirCuenta, normalizar, claseDe, tratamientoIva };
 })();

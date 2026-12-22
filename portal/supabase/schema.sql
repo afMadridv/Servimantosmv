@@ -734,3 +734,89 @@ begin
   end if;
 end;
 $$;
+
+-- ============================================================
+-- 12) CONTABILIDAD fase 2: ventas, notas crédito, IVA y resultados
+--     (solo administradores, igual que la sección 10)
+-- ============================================================
+
+-- Compras: notas crédito del proveedor y destino del IVA.
+--   iva_tratamiento  descontable → débito al 2408 · costo → se suma al
+--                    costo (IVA de materiales cuando el IVA de la venta
+--                    se cobra solo sobre la utilidad, art. 1.3.1.7.9 DUR 1625)
+--   clase            bien / servicio: decide la casilla del formulario 300
+--   iva_detalle      [{ tarifa, base, iva }] tal como viene en el XML
+--   afecta           nota crédito: número de la factura que corrige
+alter table public.conta_facturas drop constraint if exists conta_facturas_tipo_check;
+alter table public.conta_facturas add constraint conta_facturas_tipo_check
+  check (tipo in ('factura_electronica', 'factura_papel', 'documento_soporte', 'nota_credito'));
+alter table public.conta_facturas
+  add column if not exists iva_tratamiento text not null default 'descontable'
+    check (iva_tratamiento in ('descontable', 'costo')),
+  add column if not exists clase text not null default 'bien' check (clase in ('bien', 'servicio')),
+  add column if not exists iva_detalle jsonb not null default '[]'::jsonb,
+  add column if not exists afecta text not null default '';
+
+-- Ventas: se emiten en Siigo; aquí se sube su ZIP/XML. NO se exportan
+-- a Siigo (quedarían dobles). Las notas crédito van con valores
+-- positivos y tipo «nota_credito»: el portal las resta.
+create table if not exists public.conta_ventas (
+  id              uuid primary key default gen_random_uuid(),
+  fecha           date not null,
+  tipo            text not null default 'factura' check (tipo in ('factura', 'nota_credito')),
+  origen          text not null default 'manual' check (origen in ('xml', 'manual')),
+  numero          text not null default '',
+  cufe            text not null default '',
+  afecta          text not null default '',
+  cliente_nit     text not null default '',
+  cliente_nombre  text not null default '',
+  detalle         text not null default '',
+  subtotal        numeric(16, 2) not null default 0 check (subtotal >= 0), -- valor antes de IVA
+  iva             numeric(16, 2) not null default 0 check (iva >= 0),
+  iva_detalle     jsonb not null default '[]'::jsonb,                      -- [{ tarifa, base, iva }]
+  otros_impuestos numeric(16, 2) not null default 0 check (otros_impuestos >= 0),
+  total           numeric(16, 2) not null default 0 check (total >= 0),
+  retefuente      numeric(16, 2) not null default 0 check (retefuente >= 0), -- lo que retuvo el cliente
+  reteiva         numeric(16, 2) not null default 0 check (reteiva >= 0),
+  reteica         numeric(16, 2) not null default 0 check (reteica >= 0),
+  estado          text not null default 'por_revisar' check (estado in ('por_revisar', 'revisada')),
+  archivo         text not null default '',
+  archivo_tipo    text not null default '',
+  extraido        jsonb not null default '{}'::jsonb,
+  user_id         uuid default auth.uid() references auth.users (id) on delete set null,
+  created_at      timestamptz not null default now(),
+  updated_at      timestamptz not null default now()
+);
+
+create index if not exists conta_ventas_fecha_idx on public.conta_ventas (fecha);
+create unique index if not exists conta_ventas_cufe_key on public.conta_ventas (cufe) where cufe <> '';
+create unique index if not exists conta_ventas_numero_key on public.conta_ventas (tipo, upper(numero)) where numero <> '';
+
+-- Registro mensual de lo que no llega como factura. Solo alimenta el
+-- estado de resultados; no pasa a Siigo.
+create table if not exists public.conta_mensual (
+  mes        text not null check (mes ~ '^[0-9]{4}-(0[1-9]|1[0-2])$'),
+  concepto   text not null check (concepto in
+               ('nomina', 'seguridad_social', 'intereses', 'impuestos', 'depreciacion')),
+  valor      numeric(16, 2) not null default 0 check (valor >= 0),
+  updated_at timestamptz not null default now(),
+  primary key (mes, concepto)
+);
+
+alter table public.conta_ventas  enable row level security;
+alter table public.conta_mensual enable row level security;
+
+drop policy if exists "conta_ventas_admin" on public.conta_ventas;
+create policy "conta_ventas_admin" on public.conta_ventas
+  for all to authenticated using (public.es_admin()) with check (public.es_admin());
+
+drop policy if exists "conta_mensual_admin" on public.conta_mensual;
+create policy "conta_mensual_admin" on public.conta_mensual
+  for all to authenticated using (public.es_admin()) with check (public.es_admin());
+
+drop trigger if exists conta_ventas_updated_at on public.conta_ventas;
+create trigger conta_ventas_updated_at before update on public.conta_ventas
+  for each row execute function public.tocar_updated_at();
+drop trigger if exists conta_mensual_updated_at on public.conta_mensual;
+create trigger conta_mensual_updated_at before update on public.conta_mensual
+  for each row execute function public.tocar_updated_at();

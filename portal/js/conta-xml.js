@@ -6,12 +6,15 @@
    lectura: los valores salen del XML tal cual.
 
    ContaXML.leer(file) → {
-     tipo: "factura_electronica", numero, cufe, fecha,
+     tipo: "factura_electronica" | "nota_credito", numero, cufe, fecha,
+     afecta (nota crédito: número de la factura que corrige),
      proveedor: { nit, dv, tipo_doc, nombre, direccion, ciudad, telefono, correo },
-     cliente_nit, items: [{ descripcion, valor }],
-     subtotal, iva, otros_impuestos, total, forma_pago
+     cliente: { …igual }, cliente_nit, items: [{ descripcion, valor }],
+     subtotal, iva, iva_detalle: [{ tarifa, base, iva }], otros_impuestos, total,
+     retenciones: { retefuente, reteiva, reteica }, forma_pago
    }
-   Las notas crédito y débito se rechazan (todavía no entran).
+   Las notas crédito vienen con valores positivos. Las notas débito
+   se rechazan (todavía no entran).
    ============================================================ */
 (function () {
   /* hijos directos por nombre local, sin importar el prefijo (cbc:, cac:) */
@@ -69,9 +72,9 @@
 
   function leerFactura(inv) {
     const tipoRaiz = inv.localName;
-    if (tipoRaiz === "CreditNote") throw new Error("Es una nota crédito: todavía no se contabilizan en el portal.");
     if (tipoRaiz === "DebitNote") throw new Error("Es una nota débito: todavía no se contabilizan en el portal.");
-    if (tipoRaiz !== "Invoice") throw new Error("Este XML no es una factura electrónica.");
+    if (tipoRaiz !== "Invoice" && tipoRaiz !== "CreditNote") throw new Error("Este XML no es una factura electrónica.");
+    const nota = tipoRaiz === "CreditNote";
 
     const proveedor = datosTercero(ruta(inv, "AccountingSupplierParty", "Party"));
     const cliente = datosTercero(ruta(inv, "AccountingCustomerParty", "Party"));
@@ -80,12 +83,30 @@
        bolsas, etc.) no se descuenta y se suma al gasto */
     let iva = 0;
     let otros = 0;
+    const porTarifa = new Map();
     for (const tt of hijos(inv, "TaxTotal")) {
       for (const sub of hijos(tt, "TaxSubtotal")) {
         const id = texto(ruta(sub, "TaxCategory", "TaxScheme", "ID"));
         const valor = num(hijo(sub, "TaxAmount"));
-        if (id === "01") iva += valor;
-        else otros += valor;
+        if (id === "01") {
+          iva += valor;
+          // la base manda: con AIU el IVA va solo sobre la utilidad
+          const tarifa = num(ruta(sub, "TaxCategory", "Percent"));
+          const t = porTarifa.get(tarifa) || { tarifa, base: 0, iva: 0 };
+          t.base += num(hijo(sub, "TaxableAmount"));
+          t.iva += valor;
+          porTarifa.set(tarifa, t);
+        } else otros += valor;
+      }
+    }
+
+    /* retenciones que el emisor informó en la factura (no cambian el total) */
+    const retenciones = { retefuente: 0, reteiva: 0, reteica: 0 };
+    const RETE = { "05": "reteiva", "06": "retefuente", "07": "reteica" };
+    for (const wt of hijos(inv, "WithholdingTaxTotal")) {
+      for (const sub of hijos(wt, "TaxSubtotal")) {
+        const k = RETE[texto(ruta(sub, "TaxCategory", "TaxScheme", "ID"))];
+        if (k) retenciones[k] = Math.round((retenciones[k] + num(hijo(sub, "TaxAmount"))) * 100) / 100;
       }
     }
 
@@ -97,7 +118,7 @@
     const total = num(hijo(tot, "PayableAmount")) + num(hijo(tot, "PrePaidAmount"))
       || num(hijo(tot, "TaxInclusiveAmount")) - descuentos + cargos;
 
-    const items = hijos(inv, "InvoiceLine").map((l) => ({
+    const items = hijos(inv, nota ? "CreditNoteLine" : "InvoiceLine").map((l) => ({
       descripcion: texto(ruta(l, "Item", "Description")),
       valor: num(hijo(l, "LineExtensionAmount")),
     })).filter((it) => it.descripcion);
@@ -105,15 +126,21 @@
     const medio = texto(ruta(inv, "PaymentMeans", "ID"));
 
     return {
-      tipo: "factura_electronica",
+      tipo: nota ? "nota_credito" : "factura_electronica",
+      afecta: nota ? texto(ruta(inv, "BillingReference", "InvoiceDocumentReference", "ID")) : "",
       numero: texto(hijo(inv, "ID")),
       cufe: texto(hijo(inv, "UUID")),
       fecha: texto(hijo(inv, "IssueDate")),
       proveedor,
+      cliente,
       cliente_nit: cliente.nit,
       items,
       subtotal: Math.round((lineas - descuentos + cargos) * 100) / 100,
       iva: Math.round(iva * 100) / 100,
+      iva_detalle: [...porTarifa.values()].filter((t) => t.iva).map((t) => ({
+        tarifa: t.tarifa, base: Math.round(t.base * 100) / 100, iva: Math.round(t.iva * 100) / 100,
+      })),
+      retenciones,
       otros_impuestos: Math.round(otros * 100) / 100,
       total: Math.round(total * 100) / 100,
       forma_pago: medio === "1" ? "contado" : medio === "2" ? "credito" : "",

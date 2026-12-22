@@ -1,10 +1,11 @@
 /* ============================================================
    Contabilidad · Excel anual (ExcelJS, se arma en el navegador)
 
-   Hojas: Resumen · Ene…Dic (libro de compras y gastos con sumas
+   Hojas: Resumen · Resultados · IVA (formulario 300) · Ventas · Ene…Dic (libro de compras y gastos con sumas
    iguales) · Por revisar · Documento soporte · Siigo <mes> (solo
    facturas revisadas, en el formato de importación de Siigo) ·
    Terceros nuevos · Instrucciones Siigo.
+   Las ventas NO van en las hojas de Siigo: allá se emitieron.
 
    Formato de importación (portal de clientes de Siigo, dic-2026):
    · Siigo Nube / Contador Nube: encabezado en la fila 1, datos desde
@@ -95,9 +96,10 @@
   }
 
   /* ============================================================ */
-  async function descargar({ anio, facturas, cuentas, terceros, config }) {
+  async function descargar({ anio, facturas, ventas = [], mensual = [], cuentas, terceros, config }) {
     if (!window.ExcelJS) throw new Error("No se cargó la librería de Excel.");
     const porCodigo = new Map(cuentas.map((c) => [c.codigo, c]));
+    const K = window.ContaCalculos;
     const nombreDe = (c) => porCodigo.get(c)?.nombre || "";
     const tercerosPorNit = new Map(terceros.map((t) => [t.nit, t]));
     const empresa = config.empresa_nombre || "SERVIMANTOS MV S.A.S.";
@@ -121,9 +123,9 @@
     const indicadores = [
       ["Facturas registradas", (fs) => fs.length, "0"],
       ["Por revisar", (fs) => fs.filter((f) => f.estado !== "revisada").length, "0"],
-      ["Compras y gastos (sin IVA)", (fs) => fs.reduce((s, f) => s + f.conceptos.reduce((t, c) => t + A().cent(c.valor), 0), 0) / 100, MONEDA],
-      ["IVA descontable", (fs) => fs.reduce((s, f) => s + A().cent(f.iva), 0) / 100, MONEDA],
-      ["Total facturas", (fs) => fs.reduce((s, f) => s + A().cent(f.total), 0) / 100, MONEDA],
+      ["Compras y gastos (sin IVA descontable)", (fs) => fs.reduce((s, f) => s + A().signo(f) * f.conceptos.reduce((t, c) => t + A().cent(c.valor), 0), 0) / 100, MONEDA],
+      ["IVA descontable", (fs) => fs.reduce((s, f) => s + A().signo(f) * A().cent(A().ivaDescontable(f)), 0) / 100, MONEDA],
+      ["Total facturas", (fs) => fs.reduce((s, f) => s + A().signo(f) * A().cent(f.total), 0) / 100, MONEDA],
       ["Requieren documento soporte", (fs) => fs.filter((f) => f.requiere_ds).length, "0"],
     ];
     indicadores.forEach(([nombre, fn, fmt], k) => {
@@ -188,6 +190,100 @@
     res.getCell(filaTot + 2, 1).value = "Débito positivo = gasto, costo o IVA. Crédito negativo = lo que se pagó o se debe (bancos, caja, proveedores).";
     res.getCell(filaTot + 2, 1).font = { italic: true, size: 9, color: { argb: "FF5B6B82" } };
     res.views = [{ state: "frozen", xSplit: 2, ySplit: 4 }];
+
+    /* ---------- Resultados ---------- */
+    const pyg = K.resultados({ anio, compras: facturas, ventas, mensual, cuentas });
+    const er = wb.addWorksheet("Resultados", { properties: { tabColor: { argb: COLOR.naranja } }, views: [{ state: "frozen", xSplit: 1, ySplit: 4 }] });
+    titulo(er, `${empresa} — Estado de resultados ${anio}`,
+      `${empresa}${nit} · Solo documentos revisados${pyg.pendientes ? ` (faltan ${pyg.pendientes} por revisar)` : ""} · Borrador antes de renta, no es un estado financiero oficial.`, 14);
+    encabezado(er, 4, ["Concepto", ...MES_CORTO, "Total año"], [46, ...Array(12).fill(14), 16]);
+    pyg.filas.filter((f) => f.tipo !== "linea" || f.vals.some((v) => v)).forEach((f, k) => {
+      const n = 5 + k, fuerte = f.tipo !== "linea";
+      const r = er.getRow(n);
+      r.values = [f.nombre, ...f.vals, null];
+      r.getCell(14).value = { formula: `SUM(B${n}:M${n})`, result: f.total };
+      for (let c = 1; c <= 14; c++) {
+        const x = r.getCell(c);
+        if (c > 1) x.numFmt = MONEDA;
+        x.border = borde;
+        if (fuerte) x.font = { bold: true, color: { argb: COLOR.navy } };
+        if (f.tipo === "utilidad") x.fill = relleno(COLOR.azulSuave);
+      }
+    });
+
+    /* ---------- IVA: borrador del formulario 300 ---------- */
+    const iva = K.ivaDelAnio({ anio, compras: facturas, ventas, config });
+    const wi = wb.addWorksheet("IVA", { properties: { tabColor: { argb: COLOR.naranja } }, views: [{ state: "frozen", ySplit: 4 }] });
+    titulo(wi, `Borrador del formulario 300 (IVA) — ${anio}`,
+      `${empresa}${nit} · Cuatrimestral · Solo documentos revisados, redondeado a miles. Lo confirma y lo presenta el contador.`, 5);
+    encabezado(wi, 4, ["Casilla", "Concepto", ...iva.map((x) => x.periodo.nombre)], [9, 58, 20, 20, 22]);
+    let fi = 5;
+    for (const [grupo, filas] of K.CASILLAS) {
+      wi.mergeCells(fi, 1, fi, 5);
+      wi.getCell(fi, 1).value = grupo;
+      wi.getCell(fi, 1).font = { bold: true, color: { argb: COLOR.navy } };
+      wi.getCell(fi++, 1).fill = relleno(COLOR.gris);
+      for (const [n, t, tipo] of filas) {
+        const r = wi.getRow(fi++);
+        r.values = [n, t, ...iva.map((x) => x.casillas[n])];
+        for (let c = 1; c <= 5; c++) {
+          if (c > 2) r.getCell(c).numFmt = "#,##0";
+          r.getCell(c).border = borde;
+          if (tipo) r.getCell(c).font = { bold: true };
+        }
+      }
+    }
+    fi++;
+    const notaIva = (etiqueta, valores, fmt) => {
+      const r = wi.getRow(fi++);
+      r.values = [null, etiqueta, ...valores];
+      for (let c = 3; c <= 5; c++) r.getCell(c).numFmt = fmt;
+      r.getCell(2).font = { italic: true };
+    };
+    notaIva("Documentos sin revisar (no están sumados)", iva.map((x) => x.comprasPend + x.ventasPend), "0");
+    notaIva("IVA de compras que no se descuenta (sumado al costo)", iva.map((x) => x.ivaAlCosto), MONEDA);
+    if (config.iva_base !== "total") {
+      wi.mergeCells(fi + 1, 1, fi + 1, 5);
+      const c = wi.getCell(fi + 1, 1);
+      c.value = "Para el contador: este borrador supone IVA sobre la utilidad (art. 1.3.1.7.9 DUR 1625 de 2016), por eso el IVA de los costos de obra no se descuenta. La DIAN (concepto 003524 int. 415 de 2025 y oficio 16896 int. 1785 de 2026) dice que las obras para mantener una edificación, como impermeabilizar, no son construcción y pagan IVA sobre todo el valor.";
+      c.alignment = { wrapText: true, vertical: "top" };
+      c.fill = relleno(COLOR.pend);
+      wi.getRow(fi + 1).height = 62;
+    }
+
+    /* ---------- Ventas ---------- */
+    const wv = wb.addWorksheet("Ventas", { properties: { tabColor: { argb: COLOR.naranja } }, views: [{ state: "frozen", ySplit: 4 }] });
+    titulo(wv, `${empresa} — Ventas ${anio}`, "Emitidas en Siigo: NO se importan otra vez. Las notas crédito van en negativo.", 15);
+    encabezado(wv, 4, ["Fecha", "Tipo", "Número", "NIT cliente", "Cliente", "Trabajo", "Valor sin IVA", "Base gravada", "No gravado",
+      "IVA", "Total", "Retefuente", "ReteIVA", "ReteICA", "Estado"], [11, 13, 13, 13, 32, 38, 15, 15, 15, 14, 15, 13, 13, 13, 12]);
+    ventas.forEach((v, i) => {
+      const d = K.desgloseIva(v), g = A().signo(v);
+      const r = wv.getRow(5 + i);
+      r.values = [fechaExcel(v.fecha), K.esNota(v) ? "Nota crédito" : "Factura", v.numero, v.cliente_nit, v.cliente_nombre, v.detalle,
+        ...[K.subtotalC(v), d.b19 + d.b5, d.resto, A().cent(v.iva), A().cent(v.total), A().cent(v.retefuente), A().cent(v.reteiva), A().cent(v.reteica)]
+          .map((x) => (x ? (g * x) / 100 : 0)),
+        v.estado === "revisada" ? "Revisada" : "Por revisar"];
+      r.getCell(1).numFmt = FECHA;
+      for (let c = 7; c <= 14; c++) r.getCell(c).numFmt = MONEDA;
+      r.eachCell((c) => {
+        c.alignment = { vertical: "top", wrapText: c.col === 6 };
+        c.border = borde;
+        if (v.estado !== "revisada") c.fill = relleno(COLOR.pend);
+      });
+    });
+    if (ventas.length) {
+      const u = 4 + ventas.length, r = wv.getRow(u + 2);
+      r.getCell(6).value = "Totales";
+      for (let c = 7; c <= 14; c++) {
+        let t = 0;
+        for (let k = 5; k <= u; k++) t += A().cent(wv.getCell(k, c).value);
+        r.getCell(c).value = { formula: `SUM(${letra(c)}5:${letra(c)}${u})`, result: t / 100 };
+        r.getCell(c).numFmt = MONEDA;
+        r.getCell(c).border = { top: { style: "double" } };
+      }
+      r.font = { bold: true };
+      wv.autoFilter = { from: { row: 4, column: 1 }, to: { row: u, column: 15 } };
+    } else wv.getCell(5, 1).value = `No hay ventas registradas en ${anio}.`;
 
     /* ---------- un libro por mes ---------- */
     const COLS = ["Fecha", "Consecutivo", "Referencia", "NIT tercero", "Nombre tercero", "Código cuenta",
@@ -260,7 +356,7 @@
       const faltas = A().problemas(f, porCodigo);
       if (f.extraido?.dudas) faltas.push(`IA: ${f.extraido.dudas}`);
       const r = pr.getRow(5 + i);
-      r.values = [fechaExcel(f.fecha), f.consecutivo, f.tercero_nombre, f.tercero_nit, f.referencia, f.total,
+      r.values = [fechaExcel(f.fecha), f.consecutivo, f.tercero_nombre, f.tercero_nit, f.referencia, A().signo(f) * f.total,
         ORIG[f.origen] || f.origen, faltas.join(" · ") || "Comparar con el original y marcar como revisada."];
       r.getCell(1).numFmt = FECHA;
       r.getCell(6).numFmt = MONEDA;
@@ -307,8 +403,10 @@
     function filasSiigo(f) {
       const num = numeroSiigo(f.consecutivo);
       const fecha = fechaExcel(f.fecha);
-      const ref = partirReferencia(f.referencia);
-      const base = A().cent(f.subtotal) > 0 ? f.subtotal : A().pesos(A().cent(f.total) - A().cent(f.iva) - A().cent(f.otros_impuestos));
+      // la nota crédito cruza contra la factura que corrige
+      const ref = partirReferencia(f.tipo === "nota_credito" && f.afecta ? f.afecta : f.referencia);
+      const dIva = K.desgloseIva(f);
+      const base = (dIva.b19 + dIva.b5) / 100;
       return lineasDe.get(f.id).map((l) => {
         const desc = A().corto(l.detalle, 100);
         if (formato === "pyme") {

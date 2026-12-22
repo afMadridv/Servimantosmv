@@ -4,8 +4,10 @@
    SAS responsable de IVA, NO agente de retención:
      Débito   gasto o costo  (conceptos: base + impuestos que no
                               se descuentan, como el INC)
-     Débito   IVA descontable
+     Débito   IVA descontable (si no se descuenta, va dentro del
+              gasto o costo: iva_tratamiento = "costo")
      Crédito  bancos / caja / proveedores  (el total)
+   Nota crédito del proveedor: el mismo asiento, al revés.
    Debe = Haber siempre: si no cuadra, la factura no se puede
    marcar como revisada.
 
@@ -20,8 +22,14 @@
     factura_electronica: "Factura electrónica",
     factura_papel: "Factura o recibo en papel",
     documento_soporte: "Documento soporte (no obligado a facturar)",
+    nota_credito: "Nota crédito del proveedor (devolución o anulación)",
   };
-  const TIPO_CORTO = { factura_electronica: "FE", factura_papel: "Factura", documento_soporte: "DS" };
+  const TIPO_CORTO = { factura_electronica: "FE", factura_papel: "Factura", documento_soporte: "DS", nota_credito: "NC" };
+
+  /* las notas crédito se guardan en positivo y restan */
+  const signo = (f) => (f.tipo === "nota_credito" ? -1 : 1);
+  /* el IVA que va a su propia cuenta (0 si se suma al costo) */
+  const ivaDescontable = (f) => (f.iva_tratamiento === "costo" ? 0 : Number(f.iva) || 0);
 
   const hoy = () => {
     const d = new Date();
@@ -78,7 +86,7 @@
       out.push({ rol: "concepto", cuenta: c.cuenta, nombre: nombreDe(c.cuenta), detalle: c.detalle || f.detalle || "",
         debito: pesos(cent(c.valor)), credito: 0 });
     }
-    if (cent(f.iva)) {
+    if (cent(ivaDescontable(f))) {
       out.push({ rol: "iva", cuenta: f.cuenta_iva, nombre: nombreDe(f.cuenta_iva), detalle: `IVA descontable ${ref}`.trim(),
         debito: pesos(cent(f.iva)), credito: 0 });
     }
@@ -88,6 +96,13 @@
       out.push({ rol: "pago", porPagar, cuenta: f.cuenta_pago, nombre: nombreDe(f.cuenta_pago),
         detalle: `${porPagar ? "Por pagar" : "Pago"} ${ref} ${quien}`.replace(/\s+/g, " ").trim(),
         debito: 0, credito: pesos(cent(f.total)) });
+    }
+    if (signo(f) < 0) {
+      for (const l of out) {
+        [l.debito, l.credito] = [l.credito, l.debito];
+        if (l.rol === "pago") l.detalle = `${l.porPagar ? "Menor valor por pagar" : "Devolución"} NC ${ref} ${quien}`.replace(/\s+/g, " ").trim();
+        if (l.rol === "iva") l.detalle = `IVA devuelto NC ${ref}`.trim();
+      }
     }
     return out;
   }
@@ -111,17 +126,20 @@
     const conceptos = (f.conceptos || []).filter((c) => cent(c.valor));
     if (!conceptos.length) p.push("Falta el concepto del gasto o costo.");
     conceptos.forEach((c, i) => { if (!existe(c.cuenta)) p.push(`El concepto ${i + 1} no tiene una cuenta válida.`); });
-    if (cent(f.iva) && !existe(f.cuenta_iva)) p.push("Falta la cuenta del IVA descontable.");
+    const ivaD = cent(ivaDescontable(f));
+    if (ivaD && !existe(f.cuenta_iva)) p.push("Falta la cuenta del IVA descontable.");
     if (!existe(f.cuenta_pago)) p.push("Falta la cuenta con la que se pagó.");
     const base = conceptos.reduce((s, c) => s + cent(c.valor), 0);
-    if (base + cent(f.iva) !== cent(f.total)) {
-      p.push(`Los conceptos (${fmtPesos(pesos(base))}) más el IVA (${fmtPesos(f.iva)}) no dan el total (${fmtPesos(f.total)}).`);
+    if (base + ivaD !== cent(f.total)) {
+      p.push(ivaD
+        ? `Los conceptos (${fmtPesos(pesos(base))}) más el IVA (${fmtPesos(pesos(ivaD))}) no dan el total (${fmtPesos(f.total)}).`
+        : `Los conceptos (${fmtPesos(pesos(base))}) no dan el total (${fmtPesos(f.total)}).`);
     }
     return p;
   }
 
   /* Factura nueva a partir de lo que leyó el XML o la IA */
-  function desdeLectura(d, { origen, cuentas, config, ultimaCuenta = "", archivo = "", archivoTipo = "" }) {
+  function desdeLectura(d, { origen, cuentas, config, ultimaCuenta = "", original = null, archivo = "", archivoTipo = "" }) {
     const dudas = [];
     let fecha = d.fecha;
     if (!fechaValida(fecha)) {
@@ -137,9 +155,17 @@
 
     const porCodigo = new Map(cuentas.map((c) => [c.codigo, c]));
     const usable = (c) => porCodigo.has(c) && ["gasto", "costo"].includes(porCodigo.get(c).uso);
-    const cuenta = [ultimaCuenta, d.cuenta_sugerida,
+    // nota crédito: se devuelve por donde entró la factura original
+    const cuenta = [original?.conceptos?.[0]?.cuenta, ultimaCuenta, d.cuenta_sugerida,
       window.ContaPUC.sugerirCuenta(`${detalle} ${d.proveedor?.nombre || ""}`, cuentas),
       config.cuenta_defecto].find(usable) || "";
+
+    const tratamiento = original?.iva_tratamiento || window.ContaPUC.tratamientoIva(cuenta, cuentas, config);
+    if (d.tipo === "nota_credito" && !original) {
+      dudas.push(`No está en el portal la factura ${d.afecta || "que corrige"}: revisa la cuenta y el IVA.`);
+    } else if (original?.conceptos?.length > 1) {
+      dudas.push(`La factura ${d.afecta} se repartió en varias cuentas: reparte igual esta nota.`);
+    }
 
     const f = {
       fecha,
@@ -152,10 +178,14 @@
       detalle,
       subtotal: Number(d.subtotal) || 0,
       iva, otros_impuestos: otros, total,
-      conceptos: [{ cuenta, detalle, valor: pesos(cent(total) - cent(iva)) }],
-      cuenta_iva: config.cuenta_iva || "",
+      iva_detalle: Array.isArray(d.iva_detalle) ? d.iva_detalle : [],
+      iva_tratamiento: tratamiento,
+      clase: original?.clase || window.ContaPUC.claseDe(cuenta),
+      afecta: corto(d.afecta, 60),
+      conceptos: [{ cuenta, detalle, valor: pesos(cent(total) - (tratamiento === "costo" ? 0 : cent(iva))) }],
+      cuenta_iva: original?.cuenta_iva || config.cuenta_iva || "",
       // acordado: por defecto «pagada de contado» (bancos); se cambia por factura
-      cuenta_pago: config.cuenta_contado || "",
+      cuenta_pago: original?.cuenta_pago || config.cuenta_contado || "",
       requiere_ds: d.tipo === "documento_soporte",
       estado: "por_revisar",
       archivo, archivo_tipo: archivoTipo,
@@ -167,6 +197,6 @@
 
   window.ContaAsiento = {
     TIPOS, TIPO_CORTO, cent, pesos, hoy, fechaValida, parseMonto, fmtPesos, fmt, corto,
-    glosaPorDefecto, lineas, sumas, problemas, desdeLectura,
+    signo, ivaDescontable, glosaPorDefecto, lineas, sumas, problemas, desdeLectura,
   };
 })();

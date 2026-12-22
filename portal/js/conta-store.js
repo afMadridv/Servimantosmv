@@ -1,7 +1,7 @@
 /* ============================================================
    Contabilidad · capa de datos (Supabase o localStorage en demo)
 
-   Tablas conta_* y bucket privado «contabilidad» (schema.sql §10).
+   Tablas conta_* y bucket privado «contabilidad» (schema.sql §10 y §12).
    Todo es solo de administradores: el servidor lo exige con RLS.
    La lectura con IA pasa por la Edge Function «leer-factura»: la
    llave de la IA nunca llega al navegador.
@@ -11,7 +11,7 @@
   const FUNCION_IA = "leer-factura";
   const LS = {
     fact: "sm_conta_facturas", cuentas: "sm_conta_cuentas", terceros: "sm_conta_terceros",
-    config: "sm_conta_config", seq: "sm_conta_seq",
+    config: "sm_conta_config", seq: "sm_conta_seq", ventas: "sm_conta_ventas", mensual: "sm_conta_mensual",
   };
   const demoArchivos = new Map();   // ruta → blob URL (solo dura la sesión)
   const firmadas = new Map();       // ruta → { url, expira }
@@ -34,8 +34,10 @@
     if (error.code === "23505") return new Error("Esa factura ya está registrada (mismo CUFE o mismo número del proveedor).");
     if (error.code === "42501" || /row-level security/i.test(error.message || ""))
       return new Error("Solo los administradores pueden usar Contabilidad.");
+    if (error.code === "42703" || error.code === "PGRST204")
+      return new Error("Falta actualizar las tablas de Contabilidad en Supabase (schema.sql, sección 12).");
     if (error.code === "42P01" || error.code === "PGRST205")
-      return new Error("Falta crear las tablas de Contabilidad en Supabase (schema.sql, sección 10).");
+      return new Error("Falta crear las tablas de Contabilidad en Supabase (schema.sql, secciones 10 y 12).");
     return new Error(error.message || porDefecto);
   }
 
@@ -49,13 +51,44 @@
       conceptos: (Array.isArray(f.conceptos) ? f.conceptos : []).map((c) => ({
         cuenta: String(c.cuenta || ""), detalle: String(c.detalle || ""), valor: n(c.valor),
       })),
+      iva_detalle: detalleIva(f),
+      iva_tratamiento: f.iva_tratamiento || "descontable",
+      clase: f.clase || "bien",
+      afecta: f.afecta || "",
     };
+  }
+
+  const detalleIva = (f) => (Array.isArray(f.iva_detalle) ? f.iva_detalle : []).map((d) => ({
+    tarifa: Number(d.tarifa) || 0, base: Number(d.base) || 0, iva: Number(d.iva) || 0,
+  }));
+
+  const NUM_VENTA = ["subtotal", "iva", "otros_impuestos", "total", "retefuente", "reteiva", "reteica"];
+  function normalizarVenta(v) {
+    if (!v) return v;
+    const r = { ...v, iva_detalle: detalleIva(v) };
+    for (const k of NUM_VENTA) r[k] = Number(v[k]) || 0;
+    return r;
+  }
+
+  /* Supabase entrega máximo 1.000 filas por consulta: se pide por
+     páginas para que los totales del año nunca salgan incompletos. */
+  async function todasLasFilas(consulta) {
+    const PAGINA = 1000, out = [];
+    for (let i = 0; ; i += PAGINA) {
+      const { data, error } = await consulta().range(i, i + PAGINA - 1);
+      if (error) return { data: null, error };
+      out.push(...data);
+      if (data.length < PAGINA) return { data: out, error: null };
+    }
   }
 
   const COLUMNAS = ["fecha", "tipo", "origen", "referencia", "cufe", "tercero_nit", "tercero_nombre",
     "detalle", "glosa", "subtotal", "iva", "otros_impuestos", "total", "conceptos", "cuenta_iva",
-    "cuenta_pago", "requiere_ds", "estado", "archivo", "archivo_tipo", "extraido"];
-  const fila = (f) => Object.fromEntries(COLUMNAS.filter((k) => k in f).map((k) => [k, f[k]]));
+    "cuenta_pago", "requiere_ds", "estado", "archivo", "archivo_tipo", "extraido",
+    "iva_tratamiento", "clase", "iva_detalle", "afecta"];
+  const COL_VENTA = ["fecha", "tipo", "origen", "numero", "cufe", "afecta", "cliente_nit", "cliente_nombre", "detalle",
+    ...NUM_VENTA, "iva_detalle", "estado", "archivo", "archivo_tipo", "extraido"];
+  const fila = (f, cols = COLUMNAS) => Object.fromEntries(cols.filter((k) => k in f).map((k) => [k, f[k]]));
   const mesDe = (fecha) => String(fecha || "").slice(0, 7);          // "2026-12"
   const mesDeConsecutivo = (c) => String(c || "").slice(3, 10);     // "CC-2026-12-001" → "2026-12"
 
@@ -206,9 +239,9 @@
           .sort((a, b) => a.fecha.localeCompare(b.fecha) || a.consecutivo.localeCompare(b.consecutivo))
           .map(normalizarFactura);
       }
-      const { data, error } = await sb().from("conta_facturas").select("*")
+      const { data, error } = await todasLasFilas(() => sb().from("conta_facturas").select("*")
         .gte("fecha", `${anio}-01-01`).lte("fecha", `${anio}-12-31`)
-        .order("fecha").order("consecutivo");
+        .order("fecha").order("consecutivo"));
       if (error) throw traducir(error, "No se pudieron leer las facturas.");
       return data.map(normalizarFactura);
     },
@@ -292,6 +325,20 @@
       return null;
     },
 
+    /* La factura que corrige una nota crédito (para devolver por la
+       misma cuenta y con el mismo tratamiento del IVA). */
+    async facturaOriginal(nit, referencia) {
+      const ref = String(referencia || "").trim().toUpperCase();
+      if (!nit || !ref) return null;
+      if (demo()) {
+        return normalizarFactura(lsGet(LS.fact, []).find((x) => x.tercero_nit === nit && x.tipo !== "nota_credito" &&
+          String(x.referencia).toUpperCase() === ref)) || null;
+      }
+      const { data } = await sb().from("conta_facturas").select("*").eq("tercero_nit", nit).neq("tipo", "nota_credito")
+        .ilike("referencia", ref.replace(/[%_\\]/g, "\\$&")).limit(1);
+      return data?.[0] ? normalizarFactura(data[0]) : null;
+    },
+
     /* La cuenta que se usó la última vez con este proveedor (la
        memoria del portal: lo que ya revisó una persona). */
     async ultimaCuentaDe(nit) {
@@ -304,6 +351,84 @@
       const { data } = await sb().from("conta_facturas").select("conceptos")
         .eq("tercero_nit", nit).eq("estado", "revisada").order("fecha", { ascending: false }).limit(1);
       return data?.[0]?.conceptos?.[0]?.cuenta || "";
+    },
+
+    /* ---------- ventas (se emiten en Siigo; aquí solo se leen) ---------- */
+    async ventasDelAnio(anio) {
+      if (demo()) {
+        return lsGet(LS.ventas, []).filter((v) => String(v.fecha).startsWith(`${anio}-`))
+          .sort((a, b) => a.fecha.localeCompare(b.fecha) || a.numero.localeCompare(b.numero)).map(normalizarVenta);
+      }
+      const { data, error } = await todasLasFilas(() => sb().from("conta_ventas").select("*")
+        .gte("fecha", `${anio}-01-01`).lte("fecha", `${anio}-12-31`).order("fecha").order("numero").order("id"));
+      if (error) throw traducir(error, "No se pudieron leer las ventas.");
+      return data.map(normalizarVenta);
+    },
+
+    /* ¿Ya existe? Por CUFE o por tipo + número. */
+    async ventaDuplicada({ cufe = "", tipo = "factura", numero = "", excluirId = null }) {
+      const num = String(numero || "").trim().toUpperCase();
+      if (demo()) {
+        return lsGet(LS.ventas, []).find((x) => x.id !== excluirId && ((cufe && x.cufe === cufe) ||
+          (num && x.tipo === tipo && String(x.numero).toUpperCase() === num))) || null;
+      }
+      const buscar = async (q) => {
+        const { data, error } = await q.limit(2);
+        if (error) throw traducir(error, "No se pudo revisar si la venta ya existe.");
+        return data.find((x) => x.id !== excluirId) || null;
+      };
+      const base = () => sb().from("conta_ventas").select("id, numero, fecha");
+      return (cufe && await buscar(base().eq("cufe", cufe))) ||
+        (num && await buscar(base().eq("tipo", tipo).ilike("numero", num.replace(/[%_\\]/g, "\\$&")))) || null;
+    },
+
+    async guardarVenta(v) {
+      const reg = fila(v, COL_VENTA);
+      const repetida = () => new Error("Esa venta ya está registrada (mismo CUFE o mismo número).");
+      if (demo()) {
+        if (await this.ventaDuplicada({ ...reg, excluirId: v.id || null })) throw repetida();
+        const todas = lsGet(LS.ventas, []);
+        const i = v.id ? todas.findIndex((x) => x.id === v.id) : -1;
+        if (v.id && i === -1) throw new Error("Venta no encontrada.");
+        const nueva = i === -1 ? { id: uid(), ...reg, created_at: ahora() } : { ...todas[i], ...reg };
+        nueva.updated_at = ahora();
+        if (i === -1) todas.push(nueva); else todas[i] = nueva;
+        lsSet(LS.ventas, todas);
+        return normalizarVenta(nueva);
+      }
+      const q = v.id ? sb().from("conta_ventas").update(reg).eq("id", v.id) : sb().from("conta_ventas").insert(reg);
+      const { data, error } = await q.select().single();
+      if (error) throw error.code === "23505" ? repetida() : traducir(error, "No se pudo guardar la venta.");
+      return normalizarVenta(data);
+    },
+
+    async borrarVenta(v) {
+      if (demo()) lsSet(LS.ventas, lsGet(LS.ventas, []).filter((x) => x.id !== v.id));
+      else {
+        const { error } = await sb().from("conta_ventas").delete().eq("id", v.id);
+        if (error) throw traducir(error, "No se pudo borrar la venta.");
+      }
+      if (v.archivo) await this.borrarArchivo(v.archivo);
+    },
+
+    /* ---------- registro mensual (nómina, intereses…) ---------- */
+    async mensualDelAnio(anio) {
+      if (demo()) return lsGet(LS.mensual, []).filter((m) => m.mes.startsWith(`${anio}-`));
+      const { data, error } = await sb().from("conta_mensual").select("mes, concepto, valor")
+        .gte("mes", `${anio}-01`).lte("mes", `${anio}-12`);
+      if (error) throw traducir(error, "No se pudo leer el registro mensual.");
+      return data.map((m) => ({ ...m, valor: Number(m.valor) || 0 }));
+    },
+
+    /* valores: { nomina: 1000, … } del mes «2026-03» */
+    async guardarMensual(mes, valores) {
+      const filas = Object.entries(valores).map(([concepto, valor]) => ({ mes, concepto, valor: Number(valor) || 0 }));
+      if (demo()) {
+        lsSet(LS.mensual, [...lsGet(LS.mensual, []).filter((m) => m.mes !== mes || !(m.concepto in valores)), ...filas]);
+        return;
+      }
+      const { error } = await sb().from("conta_mensual").upsert(filas, { onConflict: "mes,concepto" });
+      if (error) throw traducir(error, "No se pudo guardar el registro mensual.");
     },
 
     /* ---------- originales en el bucket privado ---------- */
