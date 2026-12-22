@@ -18,6 +18,7 @@
 --   8) Suscripciones Web Push
 --   9) Administrador: ve y gestiona todos los reportes
 --  10) Contabilidad: compras y gastos (solo administradores)
+--  11) Endurecimiento (avisos de seguridad de Supabase)
 -- ============================================================
 
 
@@ -71,6 +72,10 @@ begin
   return new;
 end;
 $$;
+
+-- Funciones de trigger: nadie las llama por la API (/rest/v1/rpc). El
+-- trigger sigue funcionando: PostgreSQL revisa EXECUTE solo al crearlo.
+revoke all on function public.crear_perfil() from public, anon, authenticated;
 
 drop trigger if exists al_crear_usuario on auth.users;
 create trigger al_crear_usuario
@@ -128,13 +133,14 @@ create policy "rep_delete" on public.reportes
 -- La fecha de modificación la pone el servidor, no el reloj del navegador.
 create or replace function public.tocar_updated_at()
 returns trigger
-language plpgsql
+language plpgsql set search_path = ''
 as $$
 begin
   new.updated_at := now();
   return new;
 end;
 $$;
+revoke all on function public.tocar_updated_at() from public, anon, authenticated;
 
 drop trigger if exists rep_updated_at on public.reportes;
 create trigger rep_updated_at
@@ -376,6 +382,7 @@ begin
   return new;
 end;
 $$;
+revoke all on function public.firmar_evento() from public, anon, authenticated;
 
 drop trigger if exists eventos_firmar on public.eventos;
 create trigger eventos_firmar
@@ -705,3 +712,25 @@ create policy "conta_arch_insert" on storage.objects
 drop policy if exists "conta_arch_delete" on storage.objects;
 create policy "conta_arch_delete" on storage.objects
   for delete to authenticated using (bucket_id = 'contabilidad' and public.es_admin());
+
+-- ============================================================
+-- 11) ENDURECIMIENTO (avisos de seguridad de Supabase)
+--     rls_auto_enable() la crea Supabase (activa RLS en tablas
+--     nuevas). Es un event trigger: nadie debe llamarla por la API.
+--     Avisos que quedan A PROPÓSITO:
+--     · es_admin(), siguiente_numero() y siguiente_consecutivo_conta()
+--       ejecutables por «authenticated»: las usan las políticas RLS y
+--       el portal; las de consecutivo revisan la sesión por dentro.
+--     · «consecutivos» con RLS y sin políticas: solo se toca a través
+--       de esas funciones.
+--     · La protección de contraseñas filtradas se prende en el
+--       dashboard (Authentication), no por SQL.
+-- ============================================================
+do $$
+begin
+  if exists (select 1 from pg_proc where proname = 'rls_auto_enable'
+             and pronamespace = 'public'::regnamespace) then
+    execute 'revoke all on function public.rls_auto_enable() from public, anon, authenticated';
+  end if;
+end;
+$$;
