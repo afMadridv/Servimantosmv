@@ -16,6 +16,8 @@ computador y avisa con notificaciones.
   cambia lo que haga falta y se vuelve a generar el PDF.
 - **Administrar página** (solo admin): los proyectos que se ven en la sección
   «Proyectos» del sitio público. Ver [Administrar página](#administrar-página).
+- **Planeador** (solo admin): las obras y los trabajadores con los que se arma
+  cada semana. Ver [Planeador](#planeador).
 - **Campanita**: notificaciones del sistema y avisos dentro del portal. Ver
   [Notificaciones](#notificaciones).
 - **App instalable** (PWA): ícono en la pantalla de inicio, abre sin barra del
@@ -142,6 +144,19 @@ organizados por **año → mes de la fecha de emisión**. Cuatro secciones:
 
 Es un **borrador de trabajo**: los libros oficiales, el balance y las
 declaraciones salen de Siigo y los firma el contador público.
+
+## Planeador
+
+Solo para administradores (el servidor también lo exige con RLS). Por ahora
+tiene las dos listas que van a compartir el plan semanal, las reclamaciones y
+el inventario:
+
+- **Obras**: nombre y número de torres (0 = todavía no se sabe). El color lo
+  pone el portal y no se repite mientras haya libres. Las torres se dibujan en
+  3D, vistas desde arriba, en tonos de ese color. Una obra **inactiva** se
+  conserva pero no sale al planear.
+- **Trabajadores**: solo el nombre. **No son usuarios del portal** ni tienen
+  clave.
 
 ## Notificaciones
 
@@ -291,6 +306,12 @@ abierto.
    trae créditos de API), recarga saldo, crea una llave y ponla en **Edge
    Functions → Secrets** como `ANTHROPIC_API_KEY`. Nunca en el repo.
 
+### 6. Obras y trabajadores
+
+La sección 13 de [`supabase/schema.sql`](supabase/schema.sql) crea las tablas
+`obras` y `trabajadores` y, solo si no hay ninguna obra, deja puestas las
+cuatro de arranque. Se corre **antes** de publicar el portal.
+
 ## Seguridad
 
 - El bucket de las fotos de obra es **privado**. El portal abre cada foto con
@@ -316,6 +337,8 @@ abierto.
   secretos de Supabase; `leer-factura` comprueba la sesión y el rol, y solo
   lee archivos de ese bucket. ExcelJS y JSZip se cargan desde CDN con
   `integrity` (SRI) y solo al entrar a Contabilidad.
+- **Obras y trabajadores**: las tablas `obras` y `trabajadores` solo las leen y
+  las cambian administradores; sin sesión no hay ni permiso de lectura.
 - Cada reporte y cada foto quedan atados al usuario que los creó.
 - Borrar un reporte borra también sus fotos del bucket.
 
@@ -346,6 +369,8 @@ portal/
 │   ├── conta.js            # contabilidad: interfaz
 │   ├── conta-ventas.js     # contabilidad: ventas y su editor
 │   ├── conta-informes.js   # contabilidad: pantallas de IVA y Resultados
+│   ├── obras-store.js      # obras y trabajadores: datos (Supabase o demo)
+│   ├── planeador.js        # planeador: interfaz y dibujo de las torres
 │   └── app.js              # lógica de la interfaz y rutas (#formatos, …)
 └── supabase/
     ├── schema.sql          # tablas + RLS + roles + eventos + storage

@@ -19,6 +19,8 @@
 --   9) Administrador: ve y gestiona todos los reportes
 --  10) Contabilidad: compras y gastos (solo administradores)
 --  11) Endurecimiento (avisos de seguridad de Supabase)
+--  12) Contabilidad fase 2: ventas, IVA y resultados
+--  13) Obras y trabajadores (solo administradores)
 -- ============================================================
 
 
@@ -820,3 +822,63 @@ create trigger conta_ventas_updated_at before update on public.conta_ventas
 drop trigger if exists conta_mensual_updated_at on public.conta_mensual;
 create trigger conta_mensual_updated_at before update on public.conta_mensual
   for each row execute function public.tocar_updated_at();
+
+-- ============================================================
+-- 13) OBRAS Y TRABAJADORES (solo administradores)
+--     Las listas que comparten el Planeador, las Reclamaciones y
+--     el Inventario. Los trabajadores de aquí NO son usuarios del
+--     portal: son solo nombres para planear la semana.
+-- ============================================================
+create table if not exists public.obras (
+  id         uuid primary key default gen_random_uuid(),
+  nombre     text not null check (nombre = btrim(nombre) and char_length(nombre) between 1 and 60),
+  torres     smallint not null default 0 check (torres between 0 and 100),  -- 0 = todavía no se sabe
+  color      text not null check (color ~ '^#[0-9a-f]{6}$'),                -- lo pone el portal
+  activa     boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.trabajadores (
+  id         uuid primary key default gen_random_uuid(),
+  nombre     text not null check (nombre = btrim(nombre) and char_length(nombre) between 1 and 60),
+  activo     boolean not null default true,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- El mismo nombre no entra dos veces («Cristalina» y «cristalina»).
+create unique index if not exists obras_nombre_key        on public.obras (lower(nombre));
+create unique index if not exists trabajadores_nombre_key on public.trabajadores (lower(nombre));
+
+alter table public.obras        enable row level security;
+alter table public.trabajadores enable row level security;
+
+-- Permisos escritos a mano: sin sesión, nada; con sesión, lo que
+-- deje pasar la política (solo administradores). Se quita primero
+-- todo porque Supabase da de más por defecto (truncate no pasa por RLS).
+revoke all on public.obras, public.trabajadores from anon, authenticated;
+grant select, insert, update, delete on public.obras, public.trabajadores to authenticated;
+
+drop policy if exists "obras_admin" on public.obras;
+create policy "obras_admin" on public.obras
+  for all to authenticated using (public.es_admin()) with check (public.es_admin());
+
+drop policy if exists "trabajadores_admin" on public.trabajadores;
+create policy "trabajadores_admin" on public.trabajadores
+  for all to authenticated using (public.es_admin()) with check (public.es_admin());
+
+drop trigger if exists obras_updated_at on public.obras;
+create trigger obras_updated_at before update on public.obras
+  for each row execute function public.tocar_updated_at();
+drop trigger if exists trabajadores_updated_at on public.trabajadores;
+create trigger trabajadores_updated_at before update on public.trabajadores
+  for each row execute function public.tocar_updated_at();
+
+-- Las obras de arranque: solo si la lista está vacía, para no
+-- revivir una que se borró. Los mismos colores que obras-store.js.
+insert into public.obras (nombre, torres, color)
+select v.nombre, v.torres, v.color
+  from (values ('Cristalina', 17, '#185fa5'), ('El Lago', 0, '#0f6e56'),
+               ('Natura', 0, '#993556'), ('Marisma', 0, '#5b4bb5')) as v (nombre, torres, color)
+ where not exists (select 1 from public.obras);

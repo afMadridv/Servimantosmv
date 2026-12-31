@@ -2,7 +2,8 @@
    Lógica de la interfaz: login, formatos, formulario, hojas de
    fotos, vista previa, historial y administración del sitio.
 
-   Rutas (hash): #formatos (inicio) · #reporte · #historial · #pagina
+   Rutas (hash): #formatos (inicio) · #reporte · #historial · #pagina ·
+   #contabilidad · #usuarios · #planeador
    ============================================================ */
 (function () {
   const $ = (sel) => document.querySelector(sel);
@@ -150,17 +151,27 @@
   /* ============================================================
      NAVEGACIÓN
      ============================================================ */
-  const VISTAS = ["formatos", "generar", "historial", "contabilidad", "pagina", "usuarios"];
+  const VISTAS = ["formatos", "generar", "historial", "contabilidad", "pagina", "usuarios", "planeador"];
   /* vista → hash de la URL (el formulario se comparte como #reporte) */
   const HASH_DE = { formatos: "formatos", generar: "reporte", historial: "historial", contabilidad: "contabilidad",
-    pagina: "pagina", usuarios: "usuarios" };
+    pagina: "pagina", usuarios: "usuarios", planeador: "planeador" };
+  /* solo de administradores (el servidor también lo exige) */
+  const SOLO_ADMIN = ["pagina", "contabilidad", "planeador"];
+
+  /* en el teléfono el menú es una fila que se desliza: la sección abierta queda a la vista */
+  function centrarMenu() {
+    const b = $(".nav-item.active");
+    if (b) b.parentElement.scrollLeft = b.offsetLeft - (b.parentElement.clientWidth - b.offsetWidth) / 2;
+  }
+  document.fonts?.ready.then(centrarMenu);   // con la letra ya cargada los botones cambian de ancho
+  window.addEventListener("resize", centrarMenu);
 
   function switchView(view) {
-    // «Administrar página» y «Contabilidad» son solo de administradores (el servidor también lo exige)
-    if ((view === "pagina" || view === "contabilidad") && !Store.esAdmin()) view = "formatos";
+    if (SOLO_ADMIN.includes(view) && !Store.esAdmin()) view = "formatos";
     if (view === "usuarios" && !Store.esDueno()) view = "formatos";
     const nav = view === "generar" ? "formatos" : view;   // el formulario cuelga de «Formatos»
     $$(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === nav));
+    centrarMenu();
     VISTAS.forEach((v) => $(`#view-${v}`).classList.toggle("hidden", v !== view));
     // replaceState: cambia la URL sin disparar hashchange ni llenar el historial
     if (location.hash.slice(1) !== HASH_DE[view]) history.replaceState(null, "", `#${HASH_DE[view]}`);
@@ -168,6 +179,7 @@
     if (view === "pagina") renderProyectos();
     if (view === "usuarios") renderUsuarios();
     if (view === "contabilidad") window.Conta.mostrar();
+    if (view === "planeador") window.Planeador.mostrar();
   }
 
   /* #reporte abre un formulario en blanco; lo demás, la vista que diga */
