@@ -6,7 +6,7 @@
    solo de administradores: el servidor lo exige con RLS.
    ============================================================ */
 (function () {
-  const LS = { obras: "sm_obras", trabajadores: "sm_trabajadores" };
+  const LS = { obras: "sm_obras", trabajadores: "sm_trabajadores", plan: "sm_plan_trabajos" };
   const MAX_TORRES = 100;
   const MAX_NOMBRE = 60;
 
@@ -43,6 +43,9 @@
   /* Errores de Postgres → mensaje que entiende cualquiera */
   function traducir(error, que, porDefecto) {
     if (error?.code === "23505") return new Error(`Ya hay ${que} con ese nombre.`);
+    // tiene trabajos en el plan: llega uno u otro según la versión de Postgres
+    if (error?.code === "23503" || error?.code === "23001")
+      return new Error("No se puede eliminar porque ya tiene trabajos en el plan. Desmarca la casilla de arriba y guarda: deja de salir y no se pierde lo hecho.");
     if (error?.code === "42501" || /row-level security/i.test(error?.message || ""))
       return new Error("Solo los administradores pueden cambiar las obras y los trabajadores.");
     if (error?.code === "42P01" || error?.code === "PGRST205")
@@ -53,7 +56,7 @@
   }
 
   /* Las dos listas funcionan igual: solo cambia la tabla y los campos. */
-  function lista({ tabla, clave, activo, que, sembrar, armar }) {
+  function lista({ tabla, clave, activo, que, enPlan, sembrar, armar }) {
     const leer = () => {
       const g = lsGet(clave, null);
       if (g) return g;
@@ -93,7 +96,11 @@
       },
 
       async borrar(id) {
-        if (demo()) { lsSet(clave, leer().filter((x) => x.id !== id)); return; }
+        if (demo()) {
+          if (lsGet(LS.plan, []).some((t) => t[enPlan] === id)) throw traducir({ code: "23503" });
+          lsSet(clave, leer().filter((x) => x.id !== id));
+          return;
+        }
         const { error } = await sb().from(tabla).delete().eq("id", id);
         if (error) throw traducir(error, que, "No se pudo eliminar.");
       },
@@ -103,7 +110,7 @@
   window.ObrasStore = {
     MAX_TORRES, MAX_NOMBRE, COLORES, siguienteColor,
     obras: lista({
-      tabla: "obras", clave: LS.obras, activo: "activa", que: "una obra",
+      tabla: "obras", clave: LS.obras, activo: "activa", que: "una obra", enPlan: "obra_id",
       sembrar: () => DE_ARRANQUE.map((o, i) => ({ id: uid(), ...o, color: COLORES[i], activa: true })),
       armar: ({ torres, color }) => {
         const n = Number(torres);
@@ -112,7 +119,7 @@
       },
     }),
     trabajadores: lista({
-      tabla: "trabajadores", clave: LS.trabajadores, activo: "activo", que: "un trabajador",
+      tabla: "trabajadores", clave: LS.trabajadores, activo: "activo", que: "un trabajador", enPlan: "trabajador_id",
       sembrar: () => [],
       armar: () => ({}),
     }),

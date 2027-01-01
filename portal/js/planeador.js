@@ -1,10 +1,11 @@
 /* ============================================================
    Planeador · interfaz (solo administradores)
 
-   Hoy: obras (nombre, torres y color) y trabajadores (solo el
-   nombre). Se toca una obra o un nombre para cambiarlo.
+   Dos partes: la semana (plan-semana.js) y las listas con las que
+   se arma, que son las obras (nombre, torres y color) y los
+   trabajadores (solo el nombre). Se toca uno para cambiarlo.
 
-   Depende de: ObrasStore (obras-store.js) y PortalUI (app.js).
+   Depende de: ObrasStore, PlanSemana y PortalUI (app.js).
    ============================================================ */
 (function () {
   const $ = (sel, raiz = document) => raiz.querySelector(sel);
@@ -12,7 +13,8 @@
   const esc = (s) => window.PortalUI.escapeHtml(s);
   const OS = window.ObrasStore;
 
-  const est = { obras: [], trabajadores: [], montado: false };
+  const SECCIONES = { semana: "La semana", listas: "Obras y trabajadores" };
+  const est = { obras: [], trabajadores: [], seccion: "semana", montado: false };
 
   const textoTorres = (n) => (n === 0 ? "Sin torres todavía" : n === 1 ? "1 torre" : `${n} torres`);
 
@@ -56,6 +58,12 @@
      ============================================================ */
   function montar() {
     $("#plan-root").innerHTML = `
+      <div class="conta-secciones plan-secciones" id="plan-secciones" role="tablist" aria-label="Partes del planeador">
+        ${Object.entries(SECCIONES).map(([k, v]) => `<button type="button" class="nf-tab" id="plan-tab-${k}" data-seccion="${k}" role="tab" aria-controls="plan-${k}">${v}</button>`).join("")}
+      </div>
+      <p class="plan-vacio hidden" id="plan-error"><span></span> <button type="button" class="btn btn-ghost btn-sm">Reintentar</button></p>
+      <div id="plan-semana" role="tabpanel" aria-labelledby="plan-tab-semana"></div>
+      <div id="plan-listas" role="tabpanel" aria-labelledby="plan-tab-listas">
       <section class="plan-bloque" aria-labelledby="plan-obras-t">
         <div class="plan-cab">
           <h3 id="plan-obras-t">Obras</h3>
@@ -75,7 +83,10 @@
         </form>
         <p class="form-error hidden" id="plan-trab-error" role="alert"></p>
         <ul class="trabs" id="plan-trabs"></ul>
-      </section>`;
+      </section>
+      </div>`;
+    $("#plan-secciones").onclick = (e) => { const b = e.target.closest("[data-seccion]"); if (b) ir(b.dataset.seccion); };
+    $("#plan-error button").onclick = mostrar;
     $("#plan-nueva-obra").onclick = () => abrirEditor("obra", null);
     $("#plan-trab-form").onsubmit = agregarTrabajador;
     $("#plan-trab-nombre").oninput = () => aviso("#plan-trab-error", "");
@@ -94,13 +105,24 @@
     if (!est.montado) montar();
     try {
       [est.obras, est.trabajadores] = await Promise.all([OS.obras.todas(), OS.trabajadores.todas()]);
-      pintarObras();
-      pintarTrabajadores();
+      $("#plan-error").classList.add("hidden");
+      await ir(est.seccion);
     } catch (e) {
-      $("#plan-obras").innerHTML = `<li class="plan-vacio">${esc(e.message)}
-        <button type="button" class="btn btn-ghost btn-sm">Reintentar</button></li>`;
-      $("#plan-obras button").onclick = mostrar;
+      $("#plan-error span").textContent = e.message;
+      $("#plan-error").classList.remove("hidden");
     }
+  }
+
+  async function ir(seccion) {
+    est.seccion = seccion;
+    document.querySelectorAll("#plan-secciones [data-seccion]").forEach((b) => {
+      const on = b.dataset.seccion === seccion;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-selected", on);
+      $(`#plan-${b.dataset.seccion}`).classList.toggle("hidden", !on);
+    });
+    if (seccion === "semana") await window.PlanSemana.mostrar({ obras: est.obras, trabajadores: est.trabajadores });
+    else { pintarObras(); pintarTrabajadores(); }
   }
 
   function pintarObras() {
@@ -289,5 +311,5 @@
     }
   }
 
-  window.Planeador = { mostrar };
+  window.Planeador = { mostrar, ir, torre };
 })();

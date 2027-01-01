@@ -13,7 +13,7 @@
 
    OJO: al cambiar este archivo o la lista APP_SHELL, sube VERSION.
    ============================================================ */
-const VERSION = "2026-12-31.1";
+const VERSION = "2027-01-01.1";
 const SHELL = `sm-shell-${VERSION}`;
 const RUNTIME = "sm-runtime";          // CDNs y fuentes: viven entre versiones
 
@@ -40,6 +40,12 @@ const APP_SHELL = [
   "./js/conta-ventas.js",
   "./js/conta-informes.js",
   "./js/obras-store.js",
+  "./js/plan-calculos.js",
+  "./js/plan-store.js",
+  "./js/pdf-base.js",              // su letra (fonts/) se guarda la primera vez que se arma un PDF
+  "./js/plan-pdf.js",
+  "./js/vista-pdf.js",
+  "./js/plan-semana.js",
   "./js/planeador.js",
   "./js/app.js",
   "./icons/icon.svg",

@@ -21,6 +21,7 @@
 --  11) Endurecimiento (avisos de seguridad de Supabase)
 --  12) Contabilidad fase 2: ventas, IVA y resultados
 --  13) Obras y trabajadores (solo administradores)
+--  14) Plan semanal (solo administradores)
 -- ============================================================
 
 
@@ -882,3 +883,80 @@ select v.nombre, v.torres, v.color
   from (values ('Cristalina', 17, '#185fa5'), ('El Lago', 0, '#0f6e56'),
                ('Natura', 0, '#993556'), ('Marisma', 0, '#5b4bb5')) as v (nombre, torres, color)
  where not exists (select 1 from public.obras);
+
+-- ============================================================
+-- 14) PLAN SEMANAL (solo administradores)
+--     Quién va a qué obra, qué días y qué le toca hacer. De aquí
+--     salen el PDF de cada trabajador y el informe del jefe.
+--     Cada semana se guarda por su lunes y los días van de
+--     1 (lunes) a 7 (domingo).
+-- ============================================================
+create table if not exists public.plan_semanas (
+  lunes      date primary key check (extract(isodow from lunes) = 1),
+  domingo    boolean not null default false,   -- ¿esa semana se trabaja el domingo?
+  aviso      boolean not null default true,    -- «puede haber un cambio de obra» en el PDF
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- Una fila por trabajo. Va a una obra O a otro lugar escrito a mano,
+-- nunca a los dos. «restrict»: una obra o un trabajador con trabajos no
+-- se borra (se desactiva), para no perder la evidencia de lo hecho.
+create table if not exists public.plan_trabajos (
+  id            uuid primary key default gen_random_uuid(),
+  semana        date not null check (extract(isodow from semana) = 1),
+  trabajador_id uuid not null references public.trabajadores (id) on delete restrict,
+  dias          smallint[] not null
+                check (cardinality(dias) between 1 and 7 and dias <@ '{1,2,3,4,5,6,7}'::smallint[]),
+  obra_id       uuid references public.obras (id) on delete restrict,
+  lugar         text check (lugar = btrim(lugar) and char_length(lugar) between 1 and 80),
+  torres        smallint[] not null default '{}' check (cardinality(torres) <= 100),
+  tarea         text not null check (tarea = btrim(tarea) and char_length(tarea) between 1 and 500),
+  revisar       text[] not null default '{}' check (cardinality(revisar) <= 20),
+  materiales    text not null default '' check (char_length(materiales) <= 500),
+  notas         text not null default '' check (char_length(notas) <= 500),
+  hecho         boolean not null default false,
+  falta         text not null default '' check (char_length(falta) <= 300),    -- qué quedó pendiente
+  fotos         jsonb not null default '[]'
+                check (case when jsonb_typeof(fotos) = 'array' then jsonb_array_length(fotos) <= 4 else false end),
+  viene_de      uuid references public.plan_trabajos (id) on delete set null,  -- pendiente de la semana anterior
+  created_at    timestamptz not null default now(),
+  updated_at    timestamptz not null default now(),
+  check ((obra_id is null) <> (lugar is null))
+);
+
+-- El día cuenta completo: un trabajador no se repite el mismo día. Un
+-- índice único por día lo asegura aunque dos personas guarden a la vez.
+do $$
+begin
+  for d in 1..7 loop
+    execute format('create unique index if not exists plan_trabajos_dia_%s on public.plan_trabajos (trabajador_id, semana) where %s = any (dias)', d, d);
+  end loop;
+end $$;
+
+-- Un pendiente se pasa una sola vez a la semana siguiente.
+create unique index if not exists plan_trabajos_viene_de_key on public.plan_trabajos (viene_de);
+create index if not exists plan_trabajos_semana_idx     on public.plan_trabajos (semana);
+create index if not exists plan_trabajos_trabajador_idx on public.plan_trabajos (trabajador_id);
+create index if not exists plan_trabajos_obra_idx       on public.plan_trabajos (obra_id);
+
+alter table public.plan_semanas  enable row level security;
+alter table public.plan_trabajos enable row level security;
+
+revoke all on public.plan_semanas, public.plan_trabajos from anon, authenticated;
+grant select, insert, update, delete on public.plan_semanas, public.plan_trabajos to authenticated;
+
+drop policy if exists "plan_semanas_admin" on public.plan_semanas;
+create policy "plan_semanas_admin" on public.plan_semanas
+  for all to authenticated using (public.es_admin()) with check (public.es_admin());
+
+drop policy if exists "plan_trabajos_admin" on public.plan_trabajos;
+create policy "plan_trabajos_admin" on public.plan_trabajos
+  for all to authenticated using (public.es_admin()) with check (public.es_admin());
+
+drop trigger if exists plan_semanas_updated_at on public.plan_semanas;
+create trigger plan_semanas_updated_at before update on public.plan_semanas
+  for each row execute function public.tocar_updated_at();
+drop trigger if exists plan_trabajos_updated_at on public.plan_trabajos;
+create trigger plan_trabajos_updated_at before update on public.plan_trabajos
+  for each row execute function public.tocar_updated_at();

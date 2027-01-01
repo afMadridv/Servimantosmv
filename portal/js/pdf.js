@@ -510,6 +510,9 @@ function nombreArchivo(record) {
 
 const PDFGen = {
   build,
+  /* los usa también pdf-base.js (los PDF del Planeador) */
+  imagen: embedImg,
+  rasterizar,
   async download(record) {
     const doc = await build(record);
     const bytes = await doc.save();

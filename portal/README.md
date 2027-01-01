@@ -16,8 +16,8 @@ computador y avisa con notificaciones.
   cambia lo que haga falta y se vuelve a generar el PDF.
 - **Administrar página** (solo admin): los proyectos que se ven en la sección
   «Proyectos» del sitio público. Ver [Administrar página](#administrar-página).
-- **Planeador** (solo admin): las obras y los trabajadores con los que se arma
-  cada semana. Ver [Planeador](#planeador).
+- **Planeador** (solo admin): quién va a qué obra cada día, con un PDF para cada
+  trabajador y un informe de la semana para el jefe. Ver [Planeador](#planeador).
 - **Campanita**: notificaciones del sistema y avisos dentro del portal. Ver
   [Notificaciones](#notificaciones).
 - **App instalable** (PWA): ícono en la pantalla de inicio, abre sin barra del
@@ -147,9 +147,36 @@ declaraciones salen de Siigo y los firma el contador público.
 
 ## Planeador
 
-Solo para administradores (el servidor también lo exige con RLS). Por ahora
-tiene las dos listas que van a compartir el plan semanal, las reclamaciones y
-el inventario:
+Solo para administradores (el servidor también lo exige con RLS). Tiene dos
+pestañas.
+
+### La semana
+
+Una fila por trabajador y una columna por día, de lunes a sábado. El domingo se
+activa en las semanas que haga falta.
+
+- **Poner un trabajo**: se toca un día libre o «Agregar trabajo». Se marcan una
+  o varias personas, los días, la obra (u «Otro lugar») y las torres, que se
+  levantan al tocarlas. Puede ser igual todos los días o distinto cada día; los
+  días que quedan iguales se guardan juntos.
+- **Una persona, un trabajo por día**: los días ocupados salen apagados. El
+  servidor también lo impide, por si dos personas planean a la vez.
+- **Cómo quedó**: hecho o pendiente, qué faltó y hasta 4 fotos. Lo pendiente se
+  pasa a la semana siguiente con un botón, una sola vez.
+- **Copiar la semana anterior**: trae lo que quepa, como pendiente y sin fotos.
+- **PDF de cada trabajador**: de toda la semana o de un solo día, en letra
+  grande para leerlo en el celular. El aviso de posible cambio de obra se quita
+  con una casilla.
+- **Informe para el jefe**: un solo PDF con la semana de todos, lo hecho, lo
+  pendiente y las fotos.
+
+«Enviar» abre el menú de compartir del teléfono (WhatsApp, correo…). El portal
+no manda nada por su cuenta. Donde ese menú no existe queda «Descargar».
+
+### Obras y trabajadores
+
+Las dos listas con las que se arma la semana. Las van a compartir las
+reclamaciones y el inventario.
 
 - **Obras**: nombre y número de torres (0 = todavía no se sabe). El color lo
   pone el portal y no se repite mientras haya libres. Las torres se dibujan en
@@ -157,6 +184,8 @@ el inventario:
   conserva pero no sale al planear.
 - **Trabajadores**: solo el nombre. **No son usuarios del portal** ni tienen
   clave.
+- Lo que ya tiene trabajos en el plan no se elimina: se desactiva, y así no se
+  pierde lo hecho.
 
 ## Notificaciones
 
@@ -239,6 +268,12 @@ las constantes de geometría están todas juntas al principio del archivo.
 El logo del encabezado es el `assets/img/logo.svg` del sitio: el navegador lo
 pinta en un canvas y de ahí sale el PNG que entiende pdf-lib.
 
+Los PDF del Planeador usan otra base, [`js/pdf-base.js`](js/pdf-base.js): letra
+Barlow (en [`fonts/`](fonts), con su licencia), renglones que se parten solos y
+saltos de página. La letra y fontkit se bajan la primera vez que se arma uno de
+esos PDF. La vista previa ([`js/vista-pdf.js`](js/vista-pdf.js)) pinta las hojas
+con pdf.js, también bajo pedido, y por eso se ve igual en el celular.
+
 ## Puesta en producción
 
 ### 1. Supabase
@@ -312,6 +347,12 @@ La sección 13 de [`supabase/schema.sql`](supabase/schema.sql) crea las tablas
 `obras` y `trabajadores` y, solo si no hay ninguna obra, deja puestas las
 cuatro de arranque. Se corre **antes** de publicar el portal.
 
+### 7. Plan semanal
+
+La sección 14 de [`supabase/schema.sql`](supabase/schema.sql) crea
+`plan_semanas` y `plan_trabajos`. También se corre **antes** de publicar. Las
+fotos van al bucket privado de los reportes: no hay que crear otro.
+
 ## Seguridad
 
 - El bucket de las fotos de obra es **privado**. El portal abre cada foto con
@@ -337,8 +378,10 @@ cuatro de arranque. Se corre **antes** de publicar el portal.
   secretos de Supabase; `leer-factura` comprueba la sesión y el rol, y solo
   lee archivos de ese bucket. ExcelJS y JSZip se cargan desde CDN con
   `integrity` (SRI) y solo al entrar a Contabilidad.
-- **Obras y trabajadores**: las tablas `obras` y `trabajadores` solo las leen y
-  las cambian administradores; sin sesión no hay ni permiso de lectura.
+- **Planeador**: las tablas `obras`, `trabajadores`, `plan_semanas` y
+  `plan_trabajos` solo las leen y las cambian administradores; sin sesión no hay
+  ni permiso de lectura. fontkit y pdf.js se cargan desde CDN con `integrity`
+  (SRI) y solo al armar o ver un PDF.
 - Cada reporte y cada foto quedan atados al usuario que los creó.
 - Borrar un reporte borra también sus fotos del bucket.
 
@@ -352,6 +395,7 @@ portal/
 ├── offline.html            # pantalla de «sin conexión»
 ├── icons/                  # icon.svg / maskable.svg / badge.svg + PNG
 ├── css/styles.css          # diseño (rem; táctil ≥ 48 px; safe-area)
+├── fonts/                  # Barlow para los PDF del planeador (licencia OFL)
 ├── js/
 │   ├── config.js           # credenciales, empresa, textos, llave VAPID pública
 │   ├── pwa.js              # registro del SW, instalar, versiones, red
@@ -370,7 +414,13 @@ portal/
 │   ├── conta-ventas.js     # contabilidad: ventas y su editor
 │   ├── conta-informes.js   # contabilidad: pantallas de IVA y Resultados
 │   ├── obras-store.js      # obras y trabajadores: datos (Supabase o demo)
-│   ├── planeador.js        # planeador: interfaz y dibujo de las torres
+│   ├── plan-calculos.js    # planeador: días, semanas, copias y pendientes
+│   ├── plan-store.js       # planeador: datos del plan (Supabase o demo)
+│   ├── pdf-base.js         # PDF con la letra de la marca: textos, saltos, firma
+│   ├── plan-pdf.js         # planeador: PDF del trabajador e informe del jefe
+│   ├── vista-pdf.js        # vista previa de un PDF, descargar y enviar
+│   ├── planeador.js        # planeador: pestañas, listas y dibujo de las torres
+│   ├── plan-semana.js      # planeador: la semana y el cuadro de cada trabajo
 │   └── app.js              # lógica de la interfaz y rutas (#formatos, …)
 └── supabase/
     ├── schema.sql          # tablas + RLS + roles + eventos + storage
