@@ -117,32 +117,17 @@
     if (error) throw traducir(error, "No se pudo guardar.");
   }
 
-  const borrarFotos = (fotos) => Store._deleteImages({ data: { hojas: [{ fotos }] } });
-
   /* Crea o cambia varios trabajos a la vez. Si uno ya existía va de
      primero: al partirlo, suelta sus días antes de que los tome otro.
      «quitadas»: fotos que se borran cuando ya quedó guardado. */
   async function guardar(filas, quitadas = []) {
     const limpias = filas.map(armar);
-    const subidas = [];
-    try {
-      for (const f of limpias) {
-        const r = await Promise.allSettled(f.fotos.map(async ({ src, pie }) => {
-          if (demo() || !src.startsWith("data:")) return { src, pie };
-          const ruta = await Store.uploadImage(src);
-          subidas.push({ src: ruta });
-          return { src: ruta, pie };
-        }));
-        if (r.some((x) => x.status === "rejected")) throw new Error("No se pudieron subir las fotos. Revisa el internet e inténtalo de nuevo.");
-        f.fotos = r.map((x) => x.value);
-      }
-      const listas = demo() ? guardarDemo(limpias) : await guardarNube(limpias);
-      if (quitadas.length) await borrarFotos(quitadas);
-      return listas;
-    } catch (e) {
-      if (subidas.length) await borrarFotos(subidas);   // que no queden fotos de algo que no se guardó
-      throw e;
-    }
+    const listas = await Store.conFotos(limpias.map((f) => f.fotos), (fotos) => {
+      const van = limpias.map((f, i) => ({ ...f, fotos: fotos[i] }));
+      return demo() ? guardarDemo(van) : guardarNube(van);
+    });
+    if (quitadas.length) await Store.borrarFotos(quitadas);
+    return listas;
   }
 
   async function guardarNube(filas) {
@@ -178,7 +163,7 @@
     }
     const { error } = await sb().from("plan_trabajos").delete().in("id", ids);
     if (error) throw traducir(error, "No se pudo eliminar.");
-    await borrarFotos(trabajos.flatMap((t) => t.fotos));
+    await Store.borrarFotos(trabajos.flatMap((t) => t.fotos));
   }
 
   window.PlanStore = { MAX, REVISAR, semana, revisiones, opciones, guardar, borrar };

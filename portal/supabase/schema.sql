@@ -960,3 +960,75 @@ create trigger plan_semanas_updated_at before update on public.plan_semanas
 drop trigger if exists plan_trabajos_updated_at on public.plan_trabajos;
 create trigger plan_trabajos_updated_at before update on public.plan_trabajos
   for each row execute function public.tocar_updated_at();
+
+-- ============================================================
+-- 15) RECLAMACIONES (solo administradores)
+--     La carta formal a la constructora cuando otros contratistas
+--     dañan la cubierta. El número (REC-001) lo da
+--     siguiente_numero('REC'), igual que en los reportes.
+-- ============================================================
+-- A quién se le dirigen. Si se borra la obra, el ingeniero queda sin obra.
+create table if not exists public.ingenieros (
+  id         uuid primary key default gen_random_uuid(),
+  nombre     text not null check (nombre = btrim(nombre) and char_length(nombre) between 1 and 60),
+  obra_id    uuid references public.obras (id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create unique index if not exists ingenieros_nombre_key on public.ingenieros (lower(nombre));
+create index if not exists ingenieros_obra_idx on public.ingenieros (obra_id);
+
+-- Lo que dice la carta queda escrito en la fila: si después cambia el
+-- ingeniero o un texto del portal, la que ya se mandó no cambia.
+-- danos: [{ tipo, titulo, texto, fotos: [{ src, pie }] }], con 12 fotos
+-- en total. Por eso el límite se cuenta sobre todos los daños juntos.
+create table if not exists public.reclamaciones (
+  id           uuid primary key default gen_random_uuid(),
+  numero       text not null unique check (numero ~ '^REC-[0-9]{3,}$'),
+  fecha        date not null,
+  obra_id      uuid references public.obras (id) on delete restrict,
+  lugar        text check (lugar = btrim(lugar) and char_length(lugar) between 1 and 80),
+  torres       smallint[] not null default '{}' check (cardinality(torres) <= 100),
+  sitio        text not null default '' check (char_length(sitio) <= 80),          -- «azotea, costado norte»
+  dirigido_a   text not null default '' check (char_length(dirigido_a) <= 60),     -- vacío = residente de obra
+  constructora text not null default '' check (char_length(constructora) <= 80),
+  contrato     text not null default '' check (char_length(contrato) <= 40),
+  intro        text not null check (char_length(intro) between 1 and 600),
+  danos        jsonb not null
+               check (case when jsonb_typeof(danos) = 'array' then jsonb_array_length(danos) between 1 and 5 else false end),
+  horas        numeric(6,1) check (horas > 0),
+  personas     smallint     check (personas between 1 and 999),
+  area         numeric(8,1) check (area > 0),                                      -- m² por reparar
+  valor        bigint       check (valor between 1 and 99999999999),               -- costo de reparar, en pesos
+  solicitudes  text[] not null default '{}' check (cardinality(solicitudes) <= 8),
+  plazo        smallint not null default 3 check (plazo between 0 and 60),         -- días hábiles; 0 = sin plazo
+  estado       text not null default 'por_enviar' check (estado in ('por_enviar', 'enviada', 'respondida', 'resuelta')),
+  estado_el    date not null default current_date,                                 -- desde cuándo está así
+  respuesta    text not null default '' check (char_length(respuesta) <= 600),
+  created_at   timestamptz not null default now(),
+  updated_at   timestamptz not null default now(),
+  check ((obra_id is null) <> (lugar is null)),
+  check (jsonb_array_length(jsonb_path_query_array(danos, '$[*].fotos[*]')) <= 12)
+);
+create index if not exists reclamaciones_obra_idx on public.reclamaciones (obra_id);
+
+alter table public.ingenieros    enable row level security;
+alter table public.reclamaciones enable row level security;
+
+revoke all on public.ingenieros, public.reclamaciones from anon, authenticated;
+grant select, insert, update, delete on public.ingenieros, public.reclamaciones to authenticated;
+
+drop policy if exists "ingenieros_admin" on public.ingenieros;
+create policy "ingenieros_admin" on public.ingenieros
+  for all to authenticated using (public.es_admin()) with check (public.es_admin());
+
+drop policy if exists "reclamaciones_admin" on public.reclamaciones;
+create policy "reclamaciones_admin" on public.reclamaciones
+  for all to authenticated using (public.es_admin()) with check (public.es_admin());
+
+drop trigger if exists ingenieros_updated_at on public.ingenieros;
+create trigger ingenieros_updated_at before update on public.ingenieros
+  for each row execute function public.tocar_updated_at();
+drop trigger if exists reclamaciones_updated_at on public.reclamaciones;
+create trigger reclamaciones_updated_at before update on public.reclamaciones
+  for each row execute function public.tocar_updated_at();

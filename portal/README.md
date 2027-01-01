@@ -18,6 +18,8 @@ computador y avisa con notificaciones.
   «Proyectos» del sitio público. Ver [Administrar página](#administrar-página).
 - **Planeador** (solo admin): quién va a qué obra cada día, con un PDF para cada
   trabajador y un informe de la semana para el jefe. Ver [Planeador](#planeador).
+- **Reclamaciones** (solo admin): la carta a la constructora cuando otros dañan la
+  cubierta, con fotos y en PDF. Ver [Reclamaciones](#reclamaciones).
 - **Campanita**: notificaciones del sistema y avisos dentro del portal. Ver
   [Notificaciones](#notificaciones).
 - **App instalable** (PWA): ícono en la pantalla de inicio, abre sin barra del
@@ -184,8 +186,31 @@ reclamaciones y el inventario.
   conserva pero no sale al planear.
 - **Trabajadores**: solo el nombre. **No son usuarios del portal** ni tienen
   clave.
-- Lo que ya tiene trabajos en el plan no se elimina: se desactiva, y así no se
-  pierde lo hecho.
+- Lo que ya tiene trabajos en el plan o reclamaciones no se elimina: se
+  desactiva, y así no se pierde lo hecho.
+
+## Reclamaciones
+
+Solo para administradores. La carta formal para la constructora cuando otros
+contratistas dañan la cubierta.
+
+- **El formulario** pregunta dónde fue, a quién va, qué dañaron, cómo nos afecta
+  y qué se solicita. Cada daño trae su texto escrito, que se puede cambiar. Son
+  hasta 12 fotos entre todos.
+- **El número** (`REC-001`) lo da el servidor al guardar. La vista previa de una
+  sin guardar dice «Borrador».
+- **La siguiente de la misma obra** trae el ingeniero, la constructora y el
+  contrato de la anterior.
+- **Cambiar de sección no borra lo escrito.** Recargar la página sí: el navegador
+  avisa antes.
+- **En qué va**: tres gotas (enviada, respondida, resuelta) que se tocan en la
+  lista. Si se manda con «Enviar», queda como enviada.
+- **El PDF** lleva la firma puesta y el espacio de «Recibido por». Lo que
+  respondieron se guarda en el portal y no sale en el PDF.
+- **Ingenieros**: nombre y obra. La carta guarda el nombre tal como estaba: si
+  después se cambia o se borra de la lista, la que ya se mandó no cambia.
+
+Los textos están en [`js/reclamos-store.js`](js/reclamos-store.js).
 
 ## Notificaciones
 
@@ -268,7 +293,7 @@ las constantes de geometría están todas juntas al principio del archivo.
 El logo del encabezado es el `assets/img/logo.svg` del sitio: el navegador lo
 pinta en un canvas y de ahí sale el PNG que entiende pdf-lib.
 
-Los PDF del Planeador usan otra base, [`js/pdf-base.js`](js/pdf-base.js): letra
+Los PDF del Planeador y de las Reclamaciones usan otra base, [`js/pdf-base.js`](js/pdf-base.js): letra
 Barlow (en [`fonts/`](fonts), con su licencia), renglones que se parten solos y
 saltos de página. La letra y fontkit se bajan la primera vez que se arma uno de
 esos PDF. La vista previa ([`js/vista-pdf.js`](js/vista-pdf.js)) pinta las hojas
@@ -353,6 +378,11 @@ La sección 14 de [`supabase/schema.sql`](supabase/schema.sql) crea
 `plan_semanas` y `plan_trabajos`. También se corre **antes** de publicar. Las
 fotos van al bucket privado de los reportes: no hay que crear otro.
 
+### 8. Reclamaciones
+
+La sección 15 de [`supabase/schema.sql`](supabase/schema.sql) crea `ingenieros`
+y `reclamaciones`. También se corre **antes** de publicar.
+
 ## Seguridad
 
 - El bucket de las fotos de obra es **privado**. El portal abre cada foto con
@@ -378,8 +408,8 @@ fotos van al bucket privado de los reportes: no hay que crear otro.
   secretos de Supabase; `leer-factura` comprueba la sesión y el rol, y solo
   lee archivos de ese bucket. ExcelJS y JSZip se cargan desde CDN con
   `integrity` (SRI) y solo al entrar a Contabilidad.
-- **Planeador**: las tablas `obras`, `trabajadores`, `plan_semanas` y
-  `plan_trabajos` solo las leen y las cambian administradores; sin sesión no hay
+- **Planeador y Reclamaciones**: las tablas `obras`, `trabajadores`,
+  `plan_semanas`, `plan_trabajos`, `ingenieros` y `reclamaciones` solo las leen y las cambian administradores; sin sesión no hay
   ni permiso de lectura. fontkit y pdf.js se cargan desde CDN con `integrity`
   (SRI) y solo al armar o ver un PDF.
 - Cada reporte y cada foto quedan atados al usuario que los creó.
@@ -395,7 +425,7 @@ portal/
 ├── offline.html            # pantalla de «sin conexión»
 ├── icons/                  # icon.svg / maskable.svg / badge.svg + PNG
 ├── css/styles.css          # diseño (rem; táctil ≥ 48 px; safe-area)
-├── fonts/                  # Barlow para los PDF del planeador (licencia OFL)
+├── fonts/                  # Barlow para los PDF de la marca (licencia OFL)
 ├── js/
 │   ├── config.js           # credenciales, empresa, textos, llave VAPID pública
 │   ├── pwa.js              # registro del SW, instalar, versiones, red
@@ -413,7 +443,7 @@ portal/
 │   ├── conta.js            # contabilidad: interfaz
 │   ├── conta-ventas.js     # contabilidad: ventas y su editor
 │   ├── conta-informes.js   # contabilidad: pantallas de IVA y Resultados
-│   ├── obras-store.js      # obras y trabajadores: datos (Supabase o demo)
+│   ├── obras-store.js      # obras, trabajadores e ingenieros: datos (Supabase o demo)
 │   ├── plan-calculos.js    # planeador: días, semanas, copias y pendientes
 │   ├── plan-store.js       # planeador: datos del plan (Supabase o demo)
 │   ├── pdf-base.js         # PDF con la letra de la marca: textos, saltos, firma
@@ -421,6 +451,9 @@ portal/
 │   ├── vista-pdf.js        # vista previa de un PDF, descargar y enviar
 │   ├── planeador.js        # planeador: pestañas, listas y dibujo de las torres
 │   ├── plan-semana.js      # planeador: la semana y el cuadro de cada trabajo
+│   ├── reclamos-store.js   # reclamaciones: textos y datos (Supabase o demo)
+│   ├── reclamos-pdf.js     # reclamaciones: la carta en PDF
+│   ├── reclamos.js         # reclamaciones: lista, formulario e ingenieros
 │   └── app.js              # lógica de la interfaz y rutas (#formatos, …)
 └── supabase/
     ├── schema.sql          # tablas + RLS + roles + eventos + storage

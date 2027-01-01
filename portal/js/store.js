@@ -617,6 +617,29 @@
       return copia;
     },
 
+    /* Sube las fotos nuevas de varias listas [{ src, pie }] y llama a
+       guardar(listas) con sus rutas. Si algo falla, borra las que alcanzó a
+       subir: que no queden fotos de algo que no se guardó. */
+    async conFotos(listas, guardar) {
+      const subidas = [];
+      const subir = async (foto) => {
+        if (this.isDemo || !foto.src.startsWith("data:")) return foto;
+        const src = await this.uploadImage(foto.src);
+        subidas.push({ src });
+        return { ...foto, src };
+      };
+      try {
+        const r = await Promise.all(listas.map((l) => Promise.allSettled(l.map(subir))));
+        if (r.flat().some((x) => x.status === "rejected")) throw new Error("No se pudieron subir las fotos. Revisa el internet e inténtalo de nuevo.");
+        return await guardar(r.map((l) => l.map((x) => x.value)));
+      } catch (e) {
+        if (subidas.length) await this.borrarFotos(subidas);
+        throw e;
+      }
+    },
+
+    borrarFotos(fotos) { return this._deleteImages({ data: { hojas: [{ fotos }] } }); },
+
     /* Borra del bucket las fotos de un reporte eliminado. */
     async _deleteImages(record) {
       if (this.isDemo || !record) return;

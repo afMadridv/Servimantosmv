@@ -1,12 +1,14 @@
 /* ============================================================
-   Obras y trabajadores · capa de datos (Supabase o localStorage)
+   Obras, trabajadores e ingenieros · capa de datos (Supabase o localStorage)
 
    Las listas que comparten el Planeador, las Reclamaciones y el
-   Inventario. Tablas «obras» y «trabajadores» (schema.sql §13),
-   solo de administradores: el servidor lo exige con RLS.
+   Inventario. Tablas «obras» y «trabajadores» (schema.sql §13) e
+   «ingenieros» (§15), a quienes se les dirigen las reclamaciones.
+   Solo de administradores: el servidor lo exige con RLS.
    ============================================================ */
 (function () {
-  const LS = { obras: "sm_obras", trabajadores: "sm_trabajadores", plan: "sm_plan_trabajos" };
+  const LS = { obras: "sm_obras", trabajadores: "sm_trabajadores", ingenieros: "sm_ingenieros",
+    plan: "sm_plan_trabajos", reclamos: "sm_reclamaciones" };
   const MAX_TORRES = 100;
   const MAX_NOMBRE = 60;
 
@@ -30,7 +32,7 @@
   const limpio = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
   const igual = (a, b) => a.toLowerCase() === b.toLowerCase();
 
-  /* primero lo activo; dentro de cada grupo, por nombre */
+  /* primero lo activo (si esa lista lo tiene); dentro de cada grupo, por nombre */
   const ordenar = (lista, activo) => lista.slice().sort((a, b) =>
     (b[activo] - a[activo]) || a.nombre.localeCompare(b.nombre, "es", { numeric: true }));
 
@@ -41,22 +43,24 @@
   }
 
   /* Errores de Postgres → mensaje que entiende cualquiera */
-  function traducir(error, que, porDefecto) {
+  function traducir(error, { que, seccion, enUso }, porDefecto) {
     if (error?.code === "23505") return new Error(`Ya hay ${que} con ese nombre.`);
-    // tiene trabajos en el plan: llega uno u otro según la versión de Postgres
+    // se usa en otra tabla: llega uno u otro según la versión de Postgres
     if (error?.code === "23503" || error?.code === "23001")
-      return new Error("No se puede eliminar porque ya tiene trabajos en el plan. Desmarca la casilla de arriba y guarda: deja de salir y no se pierde lo hecho.");
+      return new Error(`No se puede eliminar porque ya tiene ${enUso}. Desmarca la casilla de arriba y guarda: deja de salir y no se pierde lo hecho.`);
     if (error?.code === "42501" || /row-level security/i.test(error?.message || ""))
-      return new Error("Solo los administradores pueden cambiar las obras y los trabajadores.");
+      return new Error("Solo los administradores pueden cambiar esta lista.");
     if (error?.code === "42P01" || error?.code === "PGRST205")
-      return new Error("Falta crear las tablas de obras en Supabase (schema.sql, sección 13).");
+      return new Error(`Falta crear esta lista en Supabase (schema.sql, sección ${seccion}).`);
     if (/failed to fetch|networkerror|load failed/i.test(error?.message || ""))
       return new Error("No hay conexión. Revisa el internet e inténtalo de nuevo.");
     return new Error(error?.message || porDefecto);
   }
 
-  /* Las dos listas funcionan igual: solo cambia la tabla y los campos. */
-  function lista({ tabla, clave, activo, que, enPlan, sembrar, armar }) {
+  /* Las listas funcionan igual: solo cambia la tabla y los campos.
+     usos: dónde más se guarda su id, para no borrar lo que ya se usó. */
+  function lista(op) {
+    const { tabla, clave, activo, usos = [], sembrar = () => [], armar = () => ({}) } = op;
     const leer = () => {
       const g = lsGet(clave, null);
       if (g) return g;
@@ -67,7 +71,7 @@
       async todas() {
         if (demo()) return ordenar(leer(), activo);
         const { data, error } = await sb().from(tabla).select("*");
-        if (error) throw traducir(error, que, "No se pudo leer la lista.");
+        if (error) throw traducir(error, op, "No se pudo leer la lista.");
         return ordenar(data, activo);
       },
 
@@ -75,12 +79,12 @@
       async guardar(datos) {
         const reg = armar(datos);
         reg.nombre = limpio(datos.nombre);
-        reg[activo] = datos[activo] !== false;
+        if (activo) reg[activo] = datos[activo] !== false;
         if (!reg.nombre) throw new Error("Escribe el nombre.");
         if (reg.nombre.length > MAX_NOMBRE) throw new Error(`El nombre es muy largo (máximo ${MAX_NOMBRE} letras).`);
         if (demo()) {
           const todas = leer();
-          if (todas.some((x) => x.id !== datos.id && igual(x.nombre, reg.nombre))) throw traducir({ code: "23505" }, que);
+          if (todas.some((x) => x.id !== datos.id && igual(x.nombre, reg.nombre))) throw traducir({ code: "23505" }, op);
           const i = datos.id ? todas.findIndex((x) => x.id === datos.id) : -1;
           if (datos.id && i === -1) throw new Error("Ya no existe: alguien la borró.");
           const nueva = i === -1 ? { id: uid(), ...reg } : { ...todas[i], ...reg };
@@ -90,19 +94,19 @@
         }
         const q = datos.id ? sb().from(tabla).update(reg).eq("id", datos.id) : sb().from(tabla).insert(reg);
         const { data, error } = await q.select().maybeSingle();
-        if (error) throw traducir(error, que, "No se pudo guardar.");
+        if (error) throw traducir(error, op, "No se pudo guardar.");
         if (!data) throw new Error("Ya no existe: alguien la borró.");
         return data;
       },
 
       async borrar(id) {
         if (demo()) {
-          if (lsGet(LS.plan, []).some((t) => t[enPlan] === id)) throw traducir({ code: "23503" });
+          if (usos.some(([otra, campo]) => lsGet(otra, []).some((x) => x[campo] === id))) throw traducir({ code: "23503" }, op);
           lsSet(clave, leer().filter((x) => x.id !== id));
           return;
         }
         const { error } = await sb().from(tabla).delete().eq("id", id);
-        if (error) throw traducir(error, que, "No se pudo eliminar.");
+        if (error) throw traducir(error, op, "No se pudo eliminar.");
       },
     };
   }
@@ -110,7 +114,8 @@
   window.ObrasStore = {
     MAX_TORRES, MAX_NOMBRE, COLORES, siguienteColor,
     obras: lista({
-      tabla: "obras", clave: LS.obras, activo: "activa", que: "una obra", enPlan: "obra_id",
+      tabla: "obras", clave: LS.obras, activo: "activa", que: "una obra", seccion: 13,
+      enUso: "trabajos en el plan o reclamaciones", usos: [[LS.plan, "obra_id"], [LS.reclamos, "obra_id"]],
       sembrar: () => DE_ARRANQUE.map((o, i) => ({ id: uid(), ...o, color: COLORES[i], activa: true })),
       armar: ({ torres, color }) => {
         const n = Number(torres);
@@ -119,9 +124,12 @@
       },
     }),
     trabajadores: lista({
-      tabla: "trabajadores", clave: LS.trabajadores, activo: "activo", que: "un trabajador", enPlan: "trabajador_id",
-      sembrar: () => [],
-      armar: () => ({}),
+      tabla: "trabajadores", clave: LS.trabajadores, activo: "activo", que: "un trabajador", seccion: 13,
+      enUso: "trabajos en el plan", usos: [[LS.plan, "trabajador_id"]],
+    }),
+    ingenieros: lista({
+      tabla: "ingenieros", clave: LS.ingenieros, que: "un ingeniero", seccion: 15,
+      armar: ({ obra_id }) => ({ obra_id: obra_id || null }),
     }),
   };
 })();

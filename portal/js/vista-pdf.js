@@ -1,9 +1,10 @@
 /* ============================================================
    Vista previa de un PDF, para verlo antes de bajarlo o mandarlo
 
-   VistaPDF.abrir({ titulo, opciones, crear })
+   VistaPDF.abrir({ titulo, opciones, crear, alEnviar })
      opciones: HTML con lo que se puede escoger (puede ir vacío)
      crear(form): arma el PDF → { bytes, nombre, aviso }
+     alEnviar(): se llama cuando se mandó desde el menú del teléfono
 
    Las hojas se dibujan con pdf.js, que se baja la primera vez. No
    se usa un <iframe> porque en los teléfonos Android sale en blanco.
@@ -36,6 +37,7 @@
   }
 
   let crear = null;      // cómo armar el PDF que se está viendo
+  let alEnviar = null;
   let listo = null;      // { bytes, nombre, aviso } del último armado
   let turno = 0;         // si se cambia algo mientras arma, solo vale lo último
   let volverA = null;
@@ -76,9 +78,10 @@
   /* el menú de compartir del teléfono, donde está WhatsApp. No todos los navegadores lo tienen */
   const puedeEnviar = () => !!navigator.canShare && navigator.canShare({ files: [archivo()] });
 
-  function abrir({ titulo, opciones = "", crear: f }) {
+  function abrir({ titulo, opciones = "", crear: f, alEnviar: g }) {
     if (!$("vista-pdf")) montar();
     crear = f;
+    alEnviar = g;
     volverA = document.activeElement;
     $("vp-titulo").textContent = titulo;
     $("vp-opciones").innerHTML = opciones;
@@ -170,7 +173,9 @@
 
   async function enviar() {
     try {
+      const avisar = alEnviar;
       await navigator.share({ files: [archivo()] });
+      avisar?.();
     } catch (e) {
       if (e.name !== "AbortError") ui().toast("No se pudo abrir el menú para enviar. Descárgalo y mándalo desde WhatsApp.", "error");
     }

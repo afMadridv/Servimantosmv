@@ -1,8 +1,8 @@
 /* ============================================================
-   Hoja de la marca para los PDF del Planeador (pdf-lib)
+   Hoja de la marca para los PDF del Planeador y las Reclamaciones (pdf-lib)
 
-   Lo que comparten el plan de cada trabajador y el informe del
-   jefe: logo, letra Barlow, la cumbrera del logo al pie, gotas,
+   Lo que comparten el plan de cada trabajador, el informe del jefe
+   y la reclamación: logo, letra Barlow, la cumbrera del logo al pie, gotas,
    párrafos, fotos y la firma ya puesta. Medidas en puntos; «y»
    se cuenta desde arriba y es la línea donde se apoya el texto.
 
@@ -14,6 +14,7 @@
 
   const W = 595.28, H = 841.89;               // A4
   const ML = 50, MR = 545.28, CW = MR - ML;   // márgenes y ancho útil
+  const TOPE_RECIBIDO = 738;                  // hasta dónde baja la firma cuando lleva «Recibido por»
   const INICIO = 104, FIN = 742;              // dónde empieza (desde la 2.ª hoja) y termina el contenido
 
   const color = (hex) => L.rgb(...[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255));
@@ -233,7 +234,7 @@
       return true;
     }
 
-    /* primera hoja: título grande, una frase y, a la derecha, qué documento es */
+    /* primera hoja: título grande, una frase (o null) y, a la derecha, qué documento es */
     portada(titulo, frase, [que, cuando]) {
       this.hoja();
       this.texto(que, MR, 62, 15, { fin: true, p: 700, col: COL.marino });
@@ -241,7 +242,7 @@
       const s = this.ajustar(titulo, 30, 23, 800, CW), lh = s * 1.12;
       this.y = 140;
       this.y += this.parrafo([[titulo, { p: 800, col: COL.marino }]], ML - 1, this.y, s, CW, lh) - lh + 26;
-      this.y += this.parrafo(frase, ML, this.y, 13.5, 440, 19.5) + 4;
+      if (frase) this.y += this.parrafo(frase, ML, this.y, 13.5, 440, 19.5) + 4;
     }
 
     /* «falta»: lo que tiene que caber debajo para no dejarlo solo al final de la hoja */
@@ -252,14 +253,23 @@
       this.y += 12;
     }
 
-    /* la misma firma del Reporte de Obra, ya puesta */
-    firmar() {
-      const R = APP_CONFIG.REPORTE;
-      const otra = this.y + 107 > 772;
+    /* La misma firma del Reporte de Obra, ya puesta. recibido: al lado,
+       el espacio para que firme quien la recibe; va más arriba porque
+       de ese lado está la cumbrera. */
+    firmar(recibido = false) {
+      const R = APP_CONFIG.REPORTE, AN = 196;
+      const otra = this.y + 107 > (recibido ? TOPE_RECIBIDO : 772);
       if (otra) this.hoja();
-      const y = otra ? this.y + 24 : Math.max(this.y + 24, 689);
-      this.texto("Realizado por", ML, y, 11, { col: COL.gris });
-      this.linea(ML, y + 54, ML + 196, y + 54, .8, color("#8c9bad"));
+      const y = otra ? this.y + 24 : Math.max(this.y + 24, recibido ? 636 : 689);
+      const espacio = (x, t) => {
+        this.texto(t, x, y, 11, { col: COL.gris });
+        this.linea(x, y + 54, x + AN, y + 54, .8, color("#8c9bad"));
+      };
+      espacio(ML, "Realizado por");
+      if (recibido) {
+        espacio(MR - AN, "Recibido por");
+        this.texto("Nombre, cargo y fecha", MR - AN, y + 69, 10, { col: COL.gris });
+      }
       if (this.firma) {
         const e = Math.min(150 / this.firma.width, 50 / this.firma.height);
         this.p.drawImage(this.firma, { x: ML + 14, y: H - (y + 58), width: this.firma.width * e, height: this.firma.height * e });
@@ -299,8 +309,8 @@
     }
 
     /* Filas de fotos con su forma real, sin recortarlas. Cada una:
-       { img, titulo, detalle }. */
-    mosaico(fotos) {
+       { img, titulo, detalle }. cierra: después solo va la firma. */
+    mosaico(fotos, cierra = true) {
       const G = 14, TOPE = 218;
       const alto = (fila) => Math.min(TOPE, (CW - G * (fila.length - 1)) / fila.reduce((s, f) => s + f.img.width / f.img.height, 0));
       const filas = [[]];
@@ -313,13 +323,13 @@
         // la última fila deja sitio a la firma, para que no quede sola en otra
         // hoja: se encoge un poco o, si no alcanza, se pasa con ella
         const hueco = 772 - 107 - 74 - this.y;
-        if (n === filas.length - 1 && h > hueco) {
+        if (cierra && n === filas.length - 1 && h > hueco) {
           if (hueco >= 140) h = hueco; else if (n) this.hoja();
         }
         const pies = fila.map((f) => {
           const an = h * f.img.width / f.img.height - 2;
           return [...this.resumido(f.titulo, 11, 600, an, 2).map((t) => [t, 11, { p: 600 }]),
-            ...this.resumido(f.detalle, 10, 400, an, 2).map((t) => [t, 10, { col: COL.gris }])];
+            ...this.resumido(f.detalle, 10, 400, an, 2).map((t) => [t, 10, { col: COL.gris }])].filter(([t]) => t);
         });
         const altoPie = Math.max(...pies.map((p) => p.length)) * 13 + 22;
         this.cabe(h + altoPie - 10);
@@ -347,5 +357,5 @@
     }
   }
 
-  root.PdfBase = { nuevo: Documento.nuevo, color, COL, ML, MR, CW, ALTO: FIN - INICIO };
+  root.PdfBase = { nuevo: Documento.nuevo, color, COL, ML, MR, CW, ALTO: FIN - INICIO, TOPE_RECIBIDO };
 })(window);
