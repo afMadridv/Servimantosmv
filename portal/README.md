@@ -20,6 +20,8 @@ computador y avisa con notificaciones.
   trabajador y un informe de la semana para el jefe. Ver [Planeador](#planeador).
 - **Reclamaciones** (solo admin): la carta a la constructora cuando otros dañan la
   cubierta, con fotos y en PDF. Ver [Reclamaciones](#reclamaciones).
+- **Inventario** (solo admin): los materiales, herramientas y equipos que hay en
+  cada obra, con PDF y Excel. Ver [Inventario](#inventario).
 - **Campanita**: notificaciones del sistema y avisos dentro del portal. Ver
   [Notificaciones](#notificaciones).
 - **App instalable** (PWA): ícono en la pantalla de inicio, abre sin barra del
@@ -186,7 +188,7 @@ reclamaciones y el inventario.
   conserva pero no sale al planear.
 - **Trabajadores**: solo el nombre. **No son usuarios del portal** ni tienen
   clave.
-- Lo que ya tiene trabajos en el plan o reclamaciones no se elimina: se
+- Lo que ya tiene trabajos en el plan, reclamaciones o inventario no se elimina: se
   desactiva, y así no se pierde lo hecho.
 
 ## Reclamaciones
@@ -211,6 +213,23 @@ contratistas dañan la cubierta.
   después se cambia o se borra de la lista, la que ya se mandó no cambia.
 
 Los textos están en [`js/reclamos-store.js`](js/reclamos-store.js).
+
+## Inventario
+
+Menú **Inventario**. Solo lo ven y lo usan los administradores. No lleva precios
+ni se conecta con Contabilidad.
+
+- **En dónde**: la obra, la torre y si está en la azotea o en un apartamento. Lo
+  que no está en una torre va en «Bodega u otro lugar», con su nombre, y también
+  puede estar fuera de las obras.
+- **Qué**: material, herramienta o equipo, cantidad, unidad, foto opcional y un
+  mínimo opcional. Al llegar al mínimo, el portal dice que queda poco.
+- **Mover**: al tocar un artículo se anota lo que se gastó, lo que llegó, lo que
+  se llevó a otro lugar o lo que se volvió a contar. Agregar lo mismo en el mismo
+  sitio suma, no lo repite.
+- **Cambios**: la historia con fecha y quién hizo cada uno. No se edita.
+- **PDF y Excel**: de la obra escogida o de todas. El PDF lleva la fecha del
+  último cambio, sin nombres; el Excel dice quién y trae los totales y la historia.
 
 ## Notificaciones
 
@@ -293,7 +312,7 @@ las constantes de geometría están todas juntas al principio del archivo.
 El logo del encabezado es el `assets/img/logo.svg` del sitio: el navegador lo
 pinta en un canvas y de ahí sale el PNG que entiende pdf-lib.
 
-Los PDF del Planeador y de las Reclamaciones usan otra base, [`js/pdf-base.js`](js/pdf-base.js): letra
+Los PDF del Planeador, de las Reclamaciones y del Inventario usan otra base, [`js/pdf-base.js`](js/pdf-base.js): letra
 Barlow (en [`fonts/`](fonts), con su licencia), renglones que se parten solos y
 saltos de página. La letra y fontkit se bajan la primera vez que se arma uno de
 esos PDF. La vista previa ([`js/vista-pdf.js`](js/vista-pdf.js)) pinta las hojas
@@ -383,6 +402,13 @@ fotos van al bucket privado de los reportes: no hay que crear otro.
 La sección 15 de [`supabase/schema.sql`](supabase/schema.sql) crea `ingenieros`
 y `reclamaciones`. También se corre **antes** de publicar.
 
+### 9. Inventario
+
+La sección 16 de [`supabase/schema.sql`](supabase/schema.sql) crea `inventario`,
+`inventario_cambios` y las funciones `agregar_inventario` y `mover_inventario`,
+que suman y restan en la base para que dos personas a la vez no se pisen.
+También se corre **antes** de publicar.
+
 ## Seguridad
 
 - El bucket de las fotos de obra es **privado**. El portal abre cada foto con
@@ -408,9 +434,11 @@ y `reclamaciones`. También se corre **antes** de publicar.
   secretos de Supabase; `leer-factura` comprueba la sesión y el rol, y solo
   lee archivos de ese bucket. ExcelJS y JSZip se cargan desde CDN con
   `integrity` (SRI) y solo al entrar a Contabilidad.
-- **Planeador y Reclamaciones**: las tablas `obras`, `trabajadores`,
-  `plan_semanas`, `plan_trabajos`, `ingenieros` y `reclamaciones` solo las leen y las cambian administradores; sin sesión no hay
-  ni permiso de lectura. fontkit y pdf.js se cargan desde CDN con `integrity`
+- **Planeador, Reclamaciones e Inventario**: las tablas `obras`,
+  `trabajadores`, `plan_semanas`, `plan_trabajos`, `ingenieros`,
+  `reclamaciones` e `inventario` solo las leen y las cambian administradores;
+  `inventario_cambios` solo se lee y se agrega. Sin sesión no hay ni permiso de
+  lectura. fontkit y pdf.js se cargan desde CDN con `integrity`
   (SRI) y solo al armar o ver un PDF.
 - Cada reporte y cada foto quedan atados al usuario que los creó.
 - Borrar un reporte borra también sus fotos del bucket.
@@ -454,6 +482,10 @@ portal/
 │   ├── reclamos-store.js   # reclamaciones: textos y datos (Supabase o demo)
 │   ├── reclamos-pdf.js     # reclamaciones: la carta en PDF
 │   ├── reclamos.js         # reclamaciones: lista, formulario e ingenieros
+│   ├── inventario-store.js # inventario: textos, dibujo y datos (Supabase o demo)
+│   ├── inventario-pdf.js   # inventario: el PDF
+│   ├── inventario-excel.js # inventario: el Excel
+│   ├── inventario.js       # inventario: lista, mover, formulario y cambios
 │   └── app.js              # lógica de la interfaz y rutas (#formatos, …)
 └── supabase/
     ├── schema.sql          # tablas + RLS + roles + eventos + storage

@@ -86,12 +86,12 @@
 
   /* ---------- números escritos a mano ----------
      «1,5», «1.5», «1.200» y «$ 850.000». Vacío = null; lo que no es un número, NaN */
-  function leerNumero(s, pesos = false) {
+  function leerNumero(s, pesos = false, decimales = 1) {
     let t = String(s ?? "").replace(/[$\s]/g, "");
     if (!t) return null;
     if (pesos) t = t.replace(/[.,]\d{1,2}$/, "").replace(/[.,]/g, "");
     else t = (/^\d{1,3}(\.\d{3})+(,\d+)?$/.test(t) ? t.replace(/\./g, "") : t).replace(",", ".");
-    return /^\d+(\.\d+)?$/.test(t) ? Math.round(Number(t) * 10) / 10 : NaN;
+    return /^\d+(\.\d+)?$/.test(t) ? Number(Number(t).toFixed(decimales)) : NaN;
   }
 
   /* ---------- datos ---------- */

@@ -8,7 +8,7 @@
    ============================================================ */
 (function () {
   const LS = { obras: "sm_obras", trabajadores: "sm_trabajadores", ingenieros: "sm_ingenieros",
-    plan: "sm_plan_trabajos", reclamos: "sm_reclamaciones" };
+    plan: "sm_plan_trabajos", reclamos: "sm_reclamaciones", inventario: "sm_inventario" };
   const MAX_TORRES = 100;
   const MAX_NOMBRE = 60;
 
@@ -115,7 +115,8 @@
     MAX_TORRES, MAX_NOMBRE, COLORES, siguienteColor,
     obras: lista({
       tabla: "obras", clave: LS.obras, activo: "activa", que: "una obra", seccion: 13,
-      enUso: "trabajos en el plan o reclamaciones", usos: [[LS.plan, "obra_id"], [LS.reclamos, "obra_id"]],
+      enUso: "trabajos en el plan, reclamaciones o inventario",
+      usos: [LS.plan, LS.reclamos, LS.inventario].map((k) => [k, "obra_id"]),
       sembrar: () => DE_ARRANQUE.map((o, i) => ({ id: uid(), ...o, color: COLORES[i], activa: true })),
       armar: ({ torres, color }) => {
         const n = Number(torres);

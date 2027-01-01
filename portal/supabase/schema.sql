@@ -1032,3 +1032,223 @@ create trigger ingenieros_updated_at before update on public.ingenieros
 drop trigger if exists reclamaciones_updated_at on public.reclamaciones;
 create trigger reclamaciones_updated_at before update on public.reclamaciones
   for each row execute function public.tocar_updated_at();
+
+-- ============================================================
+-- 16) INVENTARIO (solo administradores)
+--     Qué hay en cada obra: materiales, herramientas y equipos,
+--     con cantidad y unidad. Sin precios. Las cantidades se mueven
+--     con las dos funciones de abajo, que cuentan en el servidor:
+--     si dos personas guardan a la vez, ningún cambio se pierde.
+-- ============================================================
+-- Una fila por artículo y sitio. El sitio es una torre (su azotea, o un
+-- apartamento si «apto» tiene número) O un lugar escrito a mano
+-- («Bodega»). Sin obra es un lugar por fuera de las obras.
+create table if not exists public.inventario (
+  id         uuid primary key default gen_random_uuid(),
+  obra_id    uuid references public.obras (id) on delete restrict,
+  torre      smallint check (torre between 1 and 100),
+  apto       text check (apto = btrim(apto) and char_length(apto) between 1 and 12),
+  lugar      text check (lugar = btrim(lugar) and char_length(lugar) between 1 and 80),
+  articulo   text not null check (articulo = btrim(articulo) and char_length(articulo) between 1 and 60),
+  tipo       text not null check (tipo in ('material', 'herramienta', 'equipo')),
+  unidad     text not null check (unidad = btrim(unidad) and char_length(unidad) between 1 and 20),   -- en singular: «rollo»
+  cantidad   numeric(10,2) not null check (cantidad >= 0),
+  minimo     numeric(10,2) check (minimo > 0),                         -- avisa cuando queda esto o menos; null = no avisa
+  foto       text not null default '' check (char_length(foto) <= 300),
+  quien_id   uuid references auth.users (id) on delete set null,       -- el último cambio (lo firma el servidor)
+  quien      text not null default '',
+  cambio_el  timestamptz not null default now(),
+  created_at timestamptz not null default now(),
+  check ((torre is null) <> (lugar is null)),
+  check (torre is null or obra_id is not null),
+  check (apto is null or torre is not null)
+);
+-- El mismo artículo no se repite en el mismo sitio: se suma.
+create unique index if not exists inventario_sitio_key on public.inventario
+  (obra_id, torre, lower(apto), lower(lugar), lower(articulo), lower(unidad)) nulls not distinct;
+
+-- La historia. Cada fila guarda los nombres como eran ese día, para que
+-- siga diciendo lo mismo si el artículo o la obra cambian o se eliminan.
+create table if not exists public.inventario_cambios (
+  id         bigint generated always as identity primary key,
+  que        text not null check (que in ('entra', 'sale', 'traslada', 'cuenta', 'edita', 'elimina')),
+  articulo   text not null,
+  unidad     text not null,
+  antes      numeric(10,2) not null,             -- cuánto había
+  quedan     numeric(10,2) not null,             -- y cuánto quedó
+  obra_id    uuid references public.obras (id) on delete set null,
+  sitio      text not null,                      -- «Cristalina, torre 3, azotea»
+  a_obra_id  uuid references public.obras (id) on delete set null,
+  a_sitio    text not null default '',           -- a dónde se llevó
+  nota       text not null default '' check (char_length(nota) <= 200),
+  quien_id   uuid references auth.users (id) on delete set null,
+  quien      text not null default '',
+  cambio_el  timestamptz not null default now()
+);
+create index if not exists inventario_cambios_obra_idx   on public.inventario_cambios (obra_id, id desc);
+create index if not exists inventario_cambios_a_obra_idx on public.inventario_cambios (a_obra_id, id desc);
+
+alter table public.inventario         enable row level security;
+alter table public.inventario_cambios enable row level security;
+
+-- La historia se escribe y se lee, pero no se cambia ni se borra.
+revoke all on public.inventario, public.inventario_cambios from anon, authenticated;
+grant select, insert, update, delete on public.inventario to authenticated;
+grant select, insert on public.inventario_cambios to authenticated;
+
+drop policy if exists "inventario_admin" on public.inventario;
+create policy "inventario_admin" on public.inventario
+  for all to authenticated using (public.es_admin()) with check (public.es_admin());
+
+drop policy if exists "inventario_cambios_admin" on public.inventario_cambios;
+create policy "inventario_cambios_admin" on public.inventario_cambios
+  for all to authenticated using (public.es_admin()) with check (public.es_admin());
+
+-- Quién y cuándo lo pone el servidor, igual que en los eventos.
+create or replace function public.firmar_inventario()
+returns trigger
+language plpgsql security definer set search_path = public
+as $$
+begin
+  new.quien_id  := auth.uid();
+  new.quien     := coalesce(
+    (select nullif(raw_user_meta_data->>'full_name', '') from auth.users where id = auth.uid()),
+    (select nullif(nombre, '') from public.perfiles where id = auth.uid()),
+    '');
+  new.cambio_el := now();
+  return new;
+end;
+$$;
+revoke all on function public.firmar_inventario() from public, anon, authenticated;
+
+drop trigger if exists inventario_firmar on public.inventario;
+create trigger inventario_firmar before insert or update on public.inventario
+  for each row execute function public.firmar_inventario();
+drop trigger if exists inventario_cambios_firmar on public.inventario_cambios;
+create trigger inventario_cambios_firmar before insert on public.inventario_cambios
+  for each row execute function public.firmar_inventario();
+
+-- «Cristalina, torre 3, azotea», «Natura, Bodega»
+create or replace function public.sitio_inventario(i public.inventario)
+returns text
+language sql stable set search_path = public
+as $$
+  select concat_ws(', ',
+    (select nombre from public.obras where id = i.obra_id),
+    'torre ' || i.torre,
+    case when i.torre is not null then coalesce('apartamento ' || i.apto, 'azotea') end,
+    i.lugar);
+$$;
+revoke all on function public.sitio_inventario(public.inventario) from public, anon;
+grant execute on function public.sitio_inventario(public.inventario) to authenticated;
+
+-- Cambiar los datos o eliminar también queda en la historia.
+create or replace function public.anotar_inventario()
+returns trigger
+language plpgsql set search_path = public
+as $$
+begin
+  if tg_op = 'DELETE' then
+    insert into public.inventario_cambios (que, articulo, unidad, antes, quedan, obra_id, sitio)
+    values ('elimina', old.articulo, old.unidad, old.cantidad, 0, old.obra_id, public.sitio_inventario(old));
+  else
+    insert into public.inventario_cambios (que, articulo, unidad, antes, quedan, obra_id, sitio, nota)
+    values ('edita', new.articulo, new.unidad, new.cantidad, new.cantidad, new.obra_id, public.sitio_inventario(new), concat_ws('. ',
+      case when old.articulo <> new.articulo then 'Antes se llamaba ' || old.articulo end,
+      case when old.unidad <> new.unidad then 'Antes se contaba por ' || old.unidad end,
+      case when old.tipo <> new.tipo then 'Antes era ' || old.tipo end,
+      case when old.minimo is distinct from new.minimo then
+        coalesce('Ahora avisa con ' || replace(trim_scale(new.minimo)::text, '.', ','), 'Ya no avisa') end));
+  end if;
+  return null;
+end;
+$$;
+revoke all on function public.anotar_inventario() from public, anon, authenticated;
+
+drop trigger if exists inventario_anotar_datos on public.inventario;
+create trigger inventario_anotar_datos after update on public.inventario
+  for each row when ((old.articulo, old.unidad, old.tipo, old.minimo) is distinct from (new.articulo, new.unidad, new.tipo, new.minimo))
+  execute function public.anotar_inventario();
+drop trigger if exists inventario_anotar_borrado on public.inventario;
+create trigger inventario_anotar_borrado after delete on public.inventario
+  for each row execute function public.anotar_inventario();
+
+-- Agrega un artículo. Si ya estaba en ese sitio le suma, y solo completa
+-- lo que le faltaba (el mínimo o la foto).
+create or replace function public.agregar_inventario(p_articulo jsonb)
+returns public.inventario
+language plpgsql set search_path = public
+as $$
+declare
+  n public.inventario := jsonb_populate_record(null::public.inventario, p_articulo);
+  r public.inventario;
+begin
+  if coalesce(n.cantidad, 0) <= 0 then
+    raise exception 'La cantidad tiene que ser mayor que cero.';
+  end if;
+  insert into public.inventario as i (obra_id, torre, apto, lugar, articulo, tipo, unidad, cantidad, minimo, foto)
+  values (n.obra_id, n.torre, n.apto, n.lugar, n.articulo, n.tipo, n.unidad, n.cantidad, n.minimo, coalesce(n.foto, ''))
+  on conflict (obra_id, torre, lower(apto), lower(lugar), lower(articulo), lower(unidad)) do update
+    set cantidad = i.cantidad + excluded.cantidad,
+        minimo   = coalesce(i.minimo, excluded.minimo),
+        foto     = coalesce(nullif(i.foto, ''), excluded.foto)
+  returning * into r;
+  insert into public.inventario_cambios (que, articulo, unidad, antes, quedan, obra_id, sitio)
+  values ('entra', r.articulo, r.unidad, r.cantidad - n.cantidad, r.cantidad, r.obra_id, public.sitio_inventario(r));
+  return r;
+end;
+$$;
+revoke all on function public.agregar_inventario(jsonb) from public, anon;
+grant execute on function public.agregar_inventario(jsonb) to authenticated;
+
+-- Mueve una cantidad: entra, sale, se traslada a otro sitio o se vuelve a
+-- contar (ahí p_cantidad es lo que hay). p_destino: { obra_id, torre, apto, lugar }
+create or replace function public.mover_inventario(p_id uuid, p_que text, p_cantidad numeric, p_nota text default '', p_destino jsonb default null)
+returns public.inventario
+language plpgsql set search_path = public
+as $$
+declare
+  a public.inventario;
+  b public.inventario;
+  n numeric := round(p_cantidad, 2);
+  habia numeric;
+  queda numeric;
+begin
+  if p_que is null or p_que not in ('entra', 'sale', 'traslada', 'cuenta') or n is null or n < 0 or (n = 0 and p_que <> 'cuenta') then
+    raise exception 'La cantidad no es válida.';
+  end if;
+  select * into a from public.inventario where id = p_id for update;
+  if not found then
+    raise exception 'Ya no existe: alguien lo eliminó.';
+  end if;
+  habia := a.cantidad;
+  queda := case p_que when 'entra' then habia + n when 'cuenta' then n else habia - n end;
+  if queda < 0 then
+    raise exception 'No alcanza: ahí hay %.', replace(trim_scale(habia)::text, '.', ',');
+  end if;
+
+  if p_que = 'traslada' then
+    b := jsonb_populate_record(null::public.inventario, p_destino);
+    insert into public.inventario as i (obra_id, torre, apto, lugar, articulo, tipo, unidad, cantidad)
+    values (b.obra_id, b.torre, b.apto, b.lugar, a.articulo, a.tipo, a.unidad, n)
+    on conflict (obra_id, torre, lower(apto), lower(lugar), lower(articulo), lower(unidad)) do update
+      set cantidad = i.cantidad + excluded.cantidad
+    returning * into b;
+    if b.id = a.id then
+      raise exception 'Ya está en ese lugar. Escoge otro.';
+    end if;
+    if queda = 0 and b.foto = '' and a.foto <> '' then   -- se fue todo: la foto se va con él
+      update public.inventario set foto = a.foto where id = b.id;
+      a.foto := '';
+    end if;
+  end if;
+
+  update public.inventario set cantidad = queda, foto = a.foto where id = a.id returning * into a;
+  insert into public.inventario_cambios (que, articulo, unidad, antes, quedan, obra_id, sitio, a_obra_id, a_sitio, nota)
+  values (p_que, a.articulo, a.unidad, habia, queda,
+    a.obra_id, public.sitio_inventario(a), b.obra_id, coalesce(public.sitio_inventario(b), ''), coalesce(btrim(p_nota), ''));
+  return a;
+end;
+$$;
+revoke all on function public.mover_inventario(uuid, text, numeric, text, jsonb) from public, anon;
+grant execute on function public.mover_inventario(uuid, text, numeric, text, jsonb) to authenticated;

@@ -106,6 +106,10 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3V9z"/><path d="M14 3v6h6"/><path d="M12 11.5v3.5"/><path d="M12 18h.01"/></svg>
           Reclamaciones
         </button>
+        <button class="nav-item solo-admin" data-view="inventario">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2.5 20.5 7v10L12 21.5 3.5 17V7z"/><path d="M3.5 7 12 11.5 20.5 7"/><path d="M12 11.5v10"/></svg>
+          Inventario
+        </button>
       </nav>
       <div class="sidebar-footer">
         <a class="back-site" href="../index.html">← Volver al sitio</a>
@@ -232,6 +236,15 @@
           <p>La carta formal para la constructora cuando otros dañan nuestro trabajo.</p>
         </header>
         <div id="rc-root"></div>
+      </section>
+
+      <!-- ===== INVENTARIO (solo administradores) ===== -->
+      <section id="view-inventario" class="view hidden">
+        <header class="view-header">
+          <h2>Inventario</h2>
+          <p>Qué hay en cada obra: en la azotea, en un apartamento o en la bodega.</p>
+        </header>
+        <div id="iv-root"></div>
       </section>
 
       <footer class="portal-footer">
@@ -394,6 +407,10 @@
   <script src="js/reclamos-store.js"></script>
   <script src="js/reclamos-pdf.js"></script>
   <script src="js/reclamos.js"></script>
+  <script src="js/inventario-store.js"></script>
+  <script src="js/inventario-pdf.js"></script>
+  <script src="js/inventario-excel.js"></script>
+  <script src="js/inventario.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

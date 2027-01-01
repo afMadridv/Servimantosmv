@@ -3,7 +3,8 @@
    fotos, vista previa, historial y administración del sitio.
 
    Rutas (hash): #formatos (inicio) · #reporte · #historial · #pagina ·
-   #contabilidad · #usuarios · #planeador · #reclamaciones
+   #contabilidad · #usuarios · #planeador · #reclamaciones ·
+   #inventario
    ============================================================ */
 (function () {
   const $ = (sel) => document.querySelector(sel);
@@ -151,12 +152,12 @@
   /* ============================================================
      NAVEGACIÓN
      ============================================================ */
-  const VISTAS = ["formatos", "generar", "historial", "contabilidad", "pagina", "usuarios", "planeador", "reclamaciones"];
+  const VISTAS = ["formatos", "generar", "historial", "contabilidad", "pagina", "usuarios", "planeador", "reclamaciones", "inventario"];
   /* vista → hash de la URL (el formulario se comparte como #reporte) */
   const HASH_DE = { formatos: "formatos", generar: "reporte", historial: "historial", contabilidad: "contabilidad",
-    pagina: "pagina", usuarios: "usuarios", planeador: "planeador", reclamaciones: "reclamaciones" };
+    pagina: "pagina", usuarios: "usuarios", planeador: "planeador", reclamaciones: "reclamaciones", inventario: "inventario" };
   /* solo de administradores (el servidor también lo exige) */
-  const SOLO_ADMIN = ["pagina", "contabilidad", "planeador", "reclamaciones"];
+  const SOLO_ADMIN = ["pagina", "contabilidad", "planeador", "reclamaciones", "inventario"];
 
   /* en el teléfono el menú es una fila que se desliza: la sección abierta queda a la vista */
   function centrarMenu() {
@@ -181,6 +182,7 @@
     if (view === "contabilidad") window.Conta.mostrar();
     if (view === "planeador") window.Planeador.mostrar();
     if (view === "reclamaciones") window.Reclamos.mostrar();
+    if (view === "inventario") window.Inventario.mostrar();
   }
 
   /* #reporte abre un formulario en blanco; lo demás, la vista que diga */

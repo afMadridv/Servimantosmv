@@ -13,7 +13,7 @@
 
    OJO: al cambiar este archivo o la lista APP_SHELL, sube VERSION.
    ============================================================ */
-const VERSION = "2027-01-01.2";
+const VERSION = "2027-01-01.3";
 const SHELL = `sm-shell-${VERSION}`;
 const RUNTIME = "sm-runtime";          // CDNs y fuentes: viven entre versiones
 
@@ -50,6 +50,10 @@ const APP_SHELL = [
   "./js/reclamos-store.js",
   "./js/reclamos-pdf.js",
   "./js/reclamos.js",
+  "./js/inventario-store.js",
+  "./js/inventario-pdf.js",
+  "./js/inventario-excel.js",
+  "./js/inventario.js",
   "./js/app.js",
   "./icons/icon.svg",
   "./icons/icon-192.png",          // el de 512 pesa ~240 KB: lo baja el navegador al instalar, no el SW

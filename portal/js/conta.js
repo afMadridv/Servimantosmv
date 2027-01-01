@@ -1258,5 +1258,5 @@
 
   /* lo que comparten conta-ventas.js y conta-informes.js */
   window.ContaBase = { $, $$, esc, ui, est, MESES, MES_CORTO, fechaCorta, pintar };
-  window.Conta = { mostrar };
+  window.Conta = { mostrar, cargarLib };
 })();
